@@ -90,7 +90,7 @@ impl Config {
     pub fn ini(&self) -> String {
         let b = |bit| self.mask & bit != 0;
         format!(
-            "; KeepMyHUD 1.0.0\n; Runtime ON/OFF does not change EnabledAtStartup.\n; Chords use Ctrl/Shift/Alt plus one main key. Escape cancels capture.\n; BMT ATM editing keys are rejected; arbitrary other mods may conflict.\n; Changes in the menu apply live; external edits reload once per second.\n[General]\nEnabledAtStartup={}\nMenuKey={}\nToggleKey={}\n\n[HUD]\nHealth={}\nStamina={}\nFocus={}\nBankBalance={}\nCash={}\n\n[Logging]\nDebug={}\n",
+            "; KeepMyHUD 1.0.1\n; Runtime ON/OFF does not change EnabledAtStartup.\n; Chords use Ctrl/Shift/Alt plus one main key. Escape cancels capture.\n; BMT ATM editing keys are rejected; arbitrary other mods may conflict.\n; Changes in the menu apply live; external edits reload once per second.\n[General]\nEnabledAtStartup={}\nMenuKey={}\nToggleKey={}\n\n[HUD]\nHealth={}\nStamina={}\nFocus={}\nBankBalance={}\nCash={}\n\n[Logging]\nDebug={}\n",
             self.startup,
             self.menu.label(),
             self.toggle.label(),

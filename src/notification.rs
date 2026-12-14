@@ -71,7 +71,7 @@ fn compact(label: String) -> String {
         .replace("Space", "Spc")
 }
 fn lines(config: &Config, fits: impl Fn(&str) -> bool) -> Option<[String; 2]> {
-    let first = "KeepMyHUD 1.0.0 ready".to_string();
+    let first = "KeepMyHUD 1.0.1 ready".to_string();
     if !fits(&first) {
         return None;
     }
@@ -92,6 +92,9 @@ fn lines(config: &Config, fits: impl Fn(&str) -> bool) -> Option<[String; 2]> {
 }
 impl Ready {
     pub fn tick(&mut self, api: &Api, config: &Config) {
+        let Some(notify) = api.notification else {
+            return;
+        };
         if self.sent || crate::now() < self.next {
             return;
         }
@@ -183,7 +186,7 @@ impl Ready {
             // Newer notifications are lower: version first, bindings second.
             for text in lines {
                 if let Ok(text) = CString::new(text) {
-                    unsafe { (api.notification)(text.as_ptr()) }
+                    unsafe { notify(text.as_ptr()) }
                 }
             }
             crate::debug_log!(
@@ -202,7 +205,7 @@ mod tests {
             ..Config::default()
         };
         let text = lines(&c, |_| true).unwrap();
-        assert_eq!(text[0], "KeepMyHUD 1.0.0 ready");
+        assert_eq!(text[0], "KeepMyHUD 1.0.1 ready");
         assert_eq!(text[1], "Ctrl+F7: Settings | Ctrl+F8: Toggle HUD");
         assert!(text.iter().all(|s| !s.contains('\n')));
         let c = Config {

@@ -1,4 +1,4 @@
-# Third-party notices - KeepMyHUD 1.0.0
+# Third-party notices - KeepMyHUD 1.0.1
 
 KeepMyHUD is MIT licensed; see LICENSE. No third-party Rust crates are added by the application. The DLL statically links MinHook and the Rust standard library/runtime, with the MSVC static CRT. Windows system DLLs remain external.
 
@@ -120,6 +120,10 @@ sdk/inc/natives.h are under CC BY 4.0: see NOTICE.md.
 
 
 Selected independently checked native hashes use metadata cross-referenced against the GTA VI NativeDB distributed with ViceHook/ScriptHook VI. Upstream data is CC BY 4.0: https://creativecommons.org/licenses/by/4.0/ . Attribution: ViceHook / GTA VI NativeDB contributors, https://github.com/0x000NULL/vicehook/tree/v0.6.1/data . The database is not bundled; selected metadata was reformatted and verified for this implementation.
+
+Additional exact SDK/implementation references for 1.0.1: ViceHook 0.9.0 commit c4f35328796b0b5119c0e2b1412a7839b10870fe and 0.9.1 commit 55c9e14022916b235c82b52831ae89489f746758. Same required declarations/ABI and relevant runtime semantics reviewed. No additional ViceHook/Lua code or binaries linked or bundled.
+
+Additional universal-menu reference: VODKA v0.7.1 source commit 0585b4086b34ce767e0e2e16274ddab240ceba9a. Public ViceHook 0.9.1 input/overlay/Lua/compatibility contracts and existing reference mods were inspected. Navigation/capability code is independently implemented in Rust. No Lua framework, mod implementation or new third-party dependency is linked or bundled.
 
 ## External references, not bundled
 

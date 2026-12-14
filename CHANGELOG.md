@@ -1,5 +1,52 @@
 # Changelog
 
+## What's new in 1.0.1
+
+### Added
+
+- Support for ViceHook 0.9.1.
+- Keyboard and controller navigation for the settings menu.
+- Automatic navigation fallback when mouse capture is unavailable.
+- Visual highlighting of the selected menu item.
+
+### Improved
+
+- Runner-independent settings menu architecture.
+- More flexible ViceHook SDK compatibility checks.
+- Improved input handling and input release when closing the menu.
+- Better resilience of keyboard-based settings to runner updates; no blanket compatibility guarantee.
+
+### Fixed
+
+- Initialization failure with ViceHook 0.9.1.
+- Settings menu becoming unavailable solely because the runner mouse backend is unsupported.
+
+### Menu controls
+
+| Keyboard | Controller | Action |
+|---|---|---|
+| Up / Down | D-pad Up / Down | Select item |
+| Left / Right | D-pad Left / Right | Change setting |
+| Enter | A | Confirm |
+| Escape | B | Back / Close |
+
+### Compatibility
+
+- Successfully tested with ViceHook 0.9.1; initialization also confirmed with 0.6.1.
+- Keyboard navigation successfully verified in-game, including operation with mouse=false.
+- Controller navigation implemented but not additionally verified in-game.
+- Menu navigation is no longer tied to a specific runner version; SDK/input/game checks still apply.
+- Mouse navigation remains available only on verified input backends. No universal mouse-axis suppression.
+- Later 0.9.x patches are admitted with an unreviewed-version warning; other SDK families remain restricted.
+- ViceHook 0.9.0 is source/ABI-reviewed, without a separate practical confirmation.
+- All 34 automated tests passed.
+
+### Updating
+
+Exit the game and replace only `KeepMyHUD.dll`. Keep your existing `KeepMyHUD.ini` to preserve your personal settings.
+
+Thanks for the compatibility reports!
+
 ## 1.0.0
 
 - First release package with five independently configurable original HUD elements.

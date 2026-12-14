@@ -1,5 +1,5 @@
 //! Original per-frame control requests, from the script fiber only.
-//! No camera/runner hooks or state writes. Unknown runner: settings fail closed.
+//! No camera/runner hooks or state writes. Unknown mouse backend: navigation stays available.
 use crate::Api;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -72,9 +72,30 @@ fn backend(hash: &str) -> Option<&'static str> {
         _ => None,
     }
 }
+pub fn controls_ready(api: &Api) -> bool {
+    if unsafe { (api.native_exists)(DISABLE) } == 0 {
+        crate::log(
+            "Control safeguards unavailable: native missing; public SDK navigation remains available",
+        );
+        return false;
+    }
+    let mut code = [0u8; 83];
+    let base = crate::BASE.load(std::sync::atomic::Ordering::Acquire);
+    if crate::read_bytes(base + 0x4bc94f0, &mut code).is_none()
+        || code.iter().fold(0xcbf29ce484222325u64, |h, b| {
+            (h ^ u64::from(*b)).wrapping_mul(0x100000001b3)
+        }) != 0xe263834aa7609aaa
+    {
+        crate::log(
+            "Control safeguards unavailable: original control-native code mismatch/conflict",
+        );
+        return false;
+    }
+    true
+}
 pub fn supported(api: &Api) -> bool {
     if unsafe { (api.native_exists)(DISABLE) } == 0 {
-        crate::log("Settings unavailable: DISABLE_CONTROL_ACTION is missing");
+        crate::log("Mouse capture unavailable: DISABLE_CONTROL_ACTION is missing");
         return false;
     }
     let name = std::env::current_exe()
@@ -83,12 +104,12 @@ pub fn supported(api: &Api) -> bool {
         .and_then(|b| sha256(&b))
         .map(|h| h.iter().map(|b| format!("{b:02x}")).collect::<String>());
     let Some(name) = name else {
-        crate::log("Settings unavailable: runner fingerprint could not be read");
+        crate::log("Mouse capture unavailable: runner fingerprint could not be read");
         return false;
     };
     let Some(version) = backend(&name) else {
         crate::log(&format!(
-            "Settings unavailable: unverified input backend SHA-256={name}; HUD remains usable"
+            "Mouse capture unavailable: unverified input backend SHA-256={name}; keyboard/controller menu and HUD remain available"
         ));
         return false;
     };
@@ -96,16 +117,6 @@ pub fn supported(api: &Api) -> bool {
         name == "de963401c671b865945313f6e2ec27b53efca6f6f5e51b63e091e5465159c471",
         Ordering::Release,
     );
-    let mut code = [0u8; 83];
-    let base = crate::BASE.load(std::sync::atomic::Ordering::Acquire);
-    if crate::read_bytes(base + 0x4bc94f0, &mut code).is_none()
-        || code.iter().fold(0xcbf29ce484222325u64, |h, b| {
-            (h ^ u64::from(*b)).wrapping_mul(0x100000001b3)
-        }) != 0xe263834aa7609aaa
-    {
-        crate::log("Settings unavailable: original control-native code mismatch/conflict");
-        return false;
-    }
     crate::log(&format!(
         "Input backend {version}, SHA-256={name}; Attack/Aim safeguards only; camera capture requires verified raw-source hook"
     ));

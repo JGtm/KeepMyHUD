@@ -4,4 +4,4 @@ version = 4
 
 [[package]]
 name = "keep_my_hud"
-version = "1.0.0"
+version = "1.0.1"

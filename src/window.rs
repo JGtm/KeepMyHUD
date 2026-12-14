@@ -40,6 +40,22 @@ unsafe extern "system" {
 static WINDOW: AtomicUsize = AtomicUsize::new(0);
 static PREVIOUS: AtomicUsize = AtomicUsize::new(0);
 static UNTIL: AtomicU64 = AtomicU64::new(0);
+static POINTER: AtomicBool = AtomicBool::new(false);
+static CONSOLE_KEY: AtomicUsize = AtomicUsize::new(0xc0);
+static RELOAD_KEY: AtomicUsize = AtomicUsize::new(0x2d);
+pub fn set_reserved(console: i32, reload: i32) {
+    if (0..256).contains(&console) {
+        CONSOLE_KEY.store(console as usize, Ordering::Release);
+    }
+    if (0..256).contains(&reload) {
+        RELOAD_KEY.store(reload as usize, Ordering::Release);
+    }
+}
+fn reserved(vk: u32) -> bool {
+    vk != 0
+        && (vk as usize == CONSOLE_KEY.load(Ordering::Acquire)
+            || vk as usize == RELOAD_KEY.load(Ordering::Acquire))
+}
 static DX: AtomicI32 = AtomicI32::new(0);
 static DY: AtomicI32 = AtomicI32::new(0);
 static CLICK: AtomicUsize = AtomicUsize::new(0);
@@ -128,7 +144,7 @@ fn active(h: H) -> bool {
 unsafe extern "system" fn procedure(h: H, m: u32, w: usize, l: isize) -> isize {
     if m == 8
         || (m == 0x1c && w == 0)
-        || (matches!(m, 0x100 | 0x104) && matches!(w, 0xc0 | 0x2d | 0x1b))
+        || (matches!(m, 0x100 | 0x104) && (reserved(w as u32) || w == 0x1b))
     {
         // Console/reload keys are consumed by ViceHook before plugin callbacks.
         // Escape is handled by the keyboard state machine, including capture.
@@ -156,12 +172,13 @@ unsafe extern "system" fn procedure(h: H, m: u32, w: usize, l: isize) -> isize {
             if n == 40 && u32::from_le_bytes(b[0..4].try_into().unwrap()) == 1 {
                 let key = u16::from_le_bytes(b[30..32].try_into().unwrap());
                 let flags = u16::from_le_bytes(b[26..28].try_into().unwrap());
-                if flags & 1 == 0 && matches!(key, 0xc0 | 0x2d) {
+                if flags & 1 == 0 && reserved(u32::from(key)) {
                     UNTIL.store(0, Ordering::Release);
                     INTERRUPTED.store(4, Ordering::Release);
                 }
             }
-            if n == 48
+            if POINTER.load(Ordering::Acquire)
+                && n == 48
                 && u32::from_le_bytes(b[0..4].try_into().unwrap()) == 0
                 && u16::from_le_bytes(b[24..26].try_into().unwrap()) & 1 == 0
             {
@@ -185,13 +202,13 @@ unsafe extern "system" fn procedure(h: H, m: u32, w: usize, l: isize) -> isize {
             return unsafe { DefWindowProcW(h, m, w, l) };
         }
         if (0x200..=0x20e).contains(&m) {
-            if m == 0x201 {
+            if m == 0x201 && POINTER.load(Ordering::Acquire) {
                 if crate::menu::DEBUG.load(Ordering::Relaxed) {
                     WINDOW_DOWN.fetch_add(1, Ordering::Relaxed);
                 }
                 button(true);
             }
-            if m == 0x202 {
+            if m == 0x202 && POINTER.load(Ordering::Acquire) {
                 button(false);
             }
             return 0;
@@ -245,6 +262,13 @@ pub fn healthy() -> bool {
         && unsafe { GetWindowLongPtrW(h as H, -4) } as usize == procedure as *const () as usize
 }
 pub fn capture(on: bool) {
+    capture_mode(on, true);
+}
+pub fn keyboard_capture(on: bool) {
+    capture_mode(on, false);
+}
+fn capture_mode(on: bool, mouse: bool) {
+    POINTER.store(on && mouse, Ordering::Release);
     UNTIL.store(if on { crate::now() + 200 } else { 0 }, Ordering::Release);
     if !on {
         DX.store(0, Ordering::Relaxed);
@@ -253,6 +277,13 @@ pub fn capture(on: bool) {
         RAW.store(0, Ordering::Relaxed);
         LEFT.store(false, Ordering::Release);
     }
+}
+pub fn aspect() -> f32 {
+    let mut r = Rect::default();
+    if unsafe { GetClientRect(WINDOW.load(Ordering::Acquire) as H, &mut r) } == 0 {
+        return 1.0;
+    }
+    (r.bottom - r.top).max(1) as f32 / (r.right - r.left).max(1) as f32
 }
 pub fn mouse(position: &mut [f32; 2]) -> (bool, f32) {
     let h = WINDOW.load(Ordering::Acquire) as H;
@@ -296,6 +327,23 @@ mod tests {
             param: H,
         ) -> H;
         fn DestroyWindow(h: H) -> i32;
+    }
+    #[test]
+    fn keyboard_capture_does_not_enable_menu_pointer_and_reserved_keys_are_dynamic() {
+        let _serial = crate::TEST_STATE.lock().unwrap();
+        capture(true);
+        assert!(POINTER.load(Ordering::Acquire));
+        keyboard_capture(true);
+        assert!(!POINTER.load(Ordering::Acquire));
+        assert!(UNTIL.load(Ordering::Acquire) > crate::now());
+        set_reserved(0x75, 0x76);
+        assert!(reserved(0x75) && reserved(0x76));
+        assert!(!reserved(0xc0));
+        set_reserved(0, 0);
+        assert!(!reserved(0));
+        set_reserved(0xc0, 0x2d);
+        capture(false);
+        assert!(!POINTER.load(Ordering::Acquire));
     }
     #[test]
     fn diagnostic_gating_preserves_live_mouse_edges() {
