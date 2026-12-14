@@ -140,7 +140,7 @@ fn log(line: &str) {
 }
 
 fn supported_hook_version(version: u32) -> bool {
-    matches!(version, 0x302 | 0x601)
+    matches!(version, 0x302 | 0x601 | 0x900 | 0x901)
 }
 
 fn validate(api: &Api) -> Option<usize> {

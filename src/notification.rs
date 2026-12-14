@@ -71,14 +71,14 @@ fn compact(label: String) -> String {
         .replace("Space", "Spc")
 }
 fn lines(config: &Config, fits: impl Fn(&str) -> bool) -> Option<[String; 2]> {
-    let first = "KeepMyHUD 1.0.0 ready".to_string();
+    let first = "KeepMyHUD 1.0.0 prêt".to_string();
     if !fits(&first) {
         return None;
     }
     let m = config.menu.label();
     let t = config.toggle.label();
     [
-        format!("{m}: Settings | {t}: Toggle HUD"),
+        format!("{m} : réglages | {t} : HUD"),
         format!("Menu {} | HUD {}", compact(m.clone()), compact(t.clone())),
         format!(
             "M:{} H:{}",
@@ -202,8 +202,8 @@ mod tests {
             ..Config::default()
         };
         let text = lines(&c, |_| true).unwrap();
-        assert_eq!(text[0], "KeepMyHUD 1.0.0 ready");
-        assert_eq!(text[1], "Ctrl+F7: Settings | Ctrl+F8: Toggle HUD");
+        assert_eq!(text[0], "KeepMyHUD 1.0.0 prêt");
+        assert_eq!(text[1], "Ctrl+F7 : réglages | Ctrl+F8 : HUD");
         assert!(text.iter().all(|s| !s.contains('\n')));
         let c = Config {
             menu: crate::hotkey::Chord::parse("Ctrl+Shift+Alt+PageDown").unwrap(),

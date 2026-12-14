@@ -187,7 +187,7 @@ fn persist(s: &mut State) {
     match result {
         Ok(()) => {
             s.file_state = config::file_state(&s.path);
-            s.message = "Settings saved".into();
+            s.message = "Réglages enregistrés".into();
             crate::debug_log!(
                 "Configuration saved: startup={} mask={:05b} menu={} toggle={} debug={} save_ms={}",
                 s.config.startup,
@@ -199,7 +199,7 @@ fn persist(s: &mut State) {
             );
         }
         Err(e) => {
-            s.message = format!("Save failed: {e}. Changes are live; check INI permissions.");
+            s.message = format!("Échec de l'enregistrement : {e}. Les changements sont actifs ; vérifiez les droits du fichier INI.");
             crate::log(&s.message)
         }
     }
@@ -215,7 +215,7 @@ fn apply_external(s: &mut State, new: Config) {
         s.capture = None;
         publish(s.enabled, s.config.mask);
         DEBUG.store(s.config.debug, Ordering::Relaxed);
-        s.message = "INI changes applied".into();
+        s.message = "Changements du fichier INI appliqués".into();
         crate::debug_log!(
             "External INI applied: startup={} mask={:05b} menu={} toggle={} debug={}; temporary ON/OFF retained",
             s.config.startup,
@@ -229,7 +229,7 @@ fn apply_external(s: &mut State, new: Config) {
 fn key(s: &mut State, chord: Chord) {
     if chord.key == 0x1b {
         if s.capture.take().is_some() {
-            s.message = "Key capture cancelled".into()
+            s.message = "Saisie de touche annulée".into()
         } else {
             close(s, CloseReason::Escape, "keyboard Escape")
         }
@@ -243,7 +243,7 @@ fn key(s: &mut State, chord: Chord) {
         };
         let result = chord.validate().and_then(|_| {
             if chord == other {
-                Err("Menu and toggle bindings must differ".into())
+                Err("Les raccourcis du menu et de l'activation doivent être différents".into())
             } else {
                 Ok(())
             }
@@ -258,7 +258,7 @@ fn key(s: &mut State, chord: Chord) {
                 }
                 s.capture = None;
                 s.dirty |= s.config != old;
-                s.message = "Binding applied".into();
+                s.message = "Raccourci appliqué".into();
             }
             Err(e) => s.message = e,
         }
@@ -479,7 +479,7 @@ pub fn tick(api: &Api, overlay_ready: bool) {
         return;
     }
     if s.open && (!window::healthy() && !fg.is_some_and(window::install)) {
-        s.message = "Mouse focus unavailable; settings closed".into();
+        s.message = "Souris indisponible ; réglages fermés".into();
         crate::log(&s.message);
         close(
             &mut s,
@@ -571,18 +571,18 @@ fn draw(api: &Api, s: &mut State, click: bool, aspect: f32) {
         2,
     );
     let rows = [
-        ("GENERAL", None),
-        ("Mod enabled", Some(s.enabled)),
-        ("Enable at startup", Some(s.config.startup)),
-        ("HUD ELEMENTS", None),
-        ("Health", Some(s.config.mask & 4 != 0)),
-        ("Stamina", Some(s.config.mask & 8 != 0)),
-        ("Focus", Some(s.config.mask & 16 != 0)),
-        ("Bank balance", Some(s.config.mask & 2 != 0)),
-        ("Cash", Some(s.config.mask & 1 != 0)),
-        ("KEY BINDINGS", None),
-        ("Settings menu", None),
-        ("Toggle mod", None),
+        ("GÉNÉRAL", None),
+        ("Mod activé", Some(s.enabled)),
+        ("Activé au démarrage", Some(s.config.startup)),
+        ("ÉLÉMENTS DU HUD", None),
+        ("Santé", Some(s.config.mask & 4 != 0)),
+        ("Endurance", Some(s.config.mask & 8 != 0)),
+        ("Concentration", Some(s.config.mask & 16 != 0)),
+        ("Solde bancaire", Some(s.config.mask & 2 != 0)),
+        ("Argent liquide", Some(s.config.mask & 1 != 0)),
+        ("RACCOURCIS", None),
+        ("Menu des réglages", None),
+        ("Activer ou couper", None),
     ];
     for (i, (label, value)) in rows.into_iter().enumerate() {
         let ry = y + 0.073 + i as f32 * 0.043;
@@ -628,7 +628,7 @@ fn draw(api: &Api, s: &mut State, click: bool, aspect: f32) {
                 Binding::Toggle
             };
             let label = if s.capture == Some(binding) {
-                "Press keys...".into()
+                "Appuyez...".into()
             } else if i == 10 {
                 s.config.menu.label()
             } else {
@@ -662,7 +662,7 @@ fn draw(api: &Api, s: &mut State, click: bool, aspect: f32) {
         }
     }
     let by = y + 0.626;
-    for (i, label) in ["Reset defaults", "Close"].into_iter().enumerate() {
+    for (i, label) in ["Valeurs par défaut", "Fermer"].into_iter().enumerate() {
         let bx = x + 0.020 * aspect + i as f32 * (w * 0.5);
         let bw = w * 0.5 - 0.040 * aspect;
         rect(api, bx, by, bw, 0.044, 0x424A60FF);
@@ -682,12 +682,12 @@ fn draw(api: &Api, s: &mut State, click: bool, aspect: f32) {
                 s.dirty |= s.config != old;
                 enabled(s, s.config.startup);
                 DEBUG.store(s.config.debug, Ordering::Relaxed);
-                s.message = "Defaults restored".into()
+                s.message = "Valeurs par défaut rétablies".into()
             }
         }
     }
     let status = if s.capture.is_some() {
-        "Press a combination. Escape cancels."
+        "Appuyez sur une combinaison. Échap annule."
     } else {
         &s.message
     };
@@ -707,7 +707,7 @@ fn draw(api: &Api, s: &mut State, click: bool, aspect: f32) {
     );
     text(
         api,
-        "Click to change  |  Esc: back  |  Changes save automatically",
+        "Cliquer pour changer  |  Échap : retour  |  Enregistrement automatique",
         x + w * 0.5,
         y + 0.735,
         0.012,
@@ -1011,6 +1011,8 @@ mod tests {
     fn exact_hook_versions() {
         assert!(crate::supported_hook_version(0x302));
         assert!(crate::supported_hook_version(0x601));
+        assert!(crate::supported_hook_version(0x900));
+        assert!(crate::supported_hook_version(0x901));
         assert!(!crate::supported_hook_version(0x700));
     }
 }
