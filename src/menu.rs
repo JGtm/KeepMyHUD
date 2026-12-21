@@ -387,8 +387,7 @@ fn gameplay(api: &Api) -> Result<(), &'static str> {
 pub fn tick(api: &Api, overlay_ready: bool) {
     let Some(state) = STATE.get() else { return };
     let Ok(mut s) = state.lock() else { return };
-    let State { ready, config, .. } = &mut *s;
-    ready.tick(api, config);
+    // Pas de message « prêt » au démarrage.
     let tick = crate::now();
     s.lifecycle.tick_gap = tick.saturating_sub(s.last_tick);
     let interrupted = window::interrupted();
