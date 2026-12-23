@@ -464,12 +464,12 @@ unsafe extern "system" fn startup(module: Handle) -> u32 {
             match sdk::classify(version) {
                 sdk::Compatibility::Unsupported => {
                     log(&format!(
-                        "ViceHook SDK 0x{version:06x} outside reviewed legacy / 0.9.x patch family; inactive"
+                        "ViceHook SDK 0x{version:06x} is older than 0.9.0 and not reviewed; inactive"
                     ));
                     return 0;
                 }
-                sdk::Compatibility::UnreviewedPatch => log(&format!(
-                    "Warning: ViceHook SDK 0x{version:06x} is an unreviewed 0.9.x patch; core exports resolved, menu capabilities probed; ABI/semantics not individually verified; compatibility provisional"
+                sdk::Compatibility::Unreviewed => log(&format!(
+                    "Warning: ViceHook SDK 0x{version:06x} is newer than the reviewed versions; core exports resolved, menu capabilities probed; ABI/semantics not individually verified; compatibility provisional"
                 )),
                 sdk::Compatibility::Reviewed => log(&format!(
                     "ViceHook SDK 0x{version:06x}: reviewed contract; core exports resolved; menu capabilities probed; source review is not an in-game test"

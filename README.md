@@ -23,10 +23,10 @@ The HUD requires the exact supported game build, original signatures and runtime
 | 0.6.1 | 1.0.1 initialization confirmed; original mouse reference is 1.0.0 / VODKA 0.6.3 |
 | 0.9.0 | Published ABI/implementation reviewed and official exports checked; no separate in-game confirmation |
 | 0.9.1 | Supported; 1.0.1 initialization and keyboard-navigation acceptance confirmed |
-| Later 0.9.x patches | Provisionally admitted with an unreviewed-version warning and every core export present; not individually ABI-/semantics-verified |
-| Other SDK families | Rejected until reviewed; no unrestricted minimum-version rule |
+| Later than 0.9.1 | Accepted with an unreviewed-version warning when every core export is present; not individually tested |
+| Other versions older than 0.9.0 | Rejected |
 
-An export name alone does not establish ABI compatibility. Reviewed 0.9.0/0.9.1 implementations preserve the required contracts. The limited 0.9 patch-family policy expects patch continuity, but cannot prove a future patch preserves it; unknown minor/major families remain disabled. Identical-version forks are not automatically certified.
+An export name alone does not establish ABI compatibility. Reviewed 0.9.0/0.9.1 implementations preserve the required contracts. Later versions rely on ViceHook's [stability promise](https://github.com/0x000NULL/vicehook/blob/main/STABILITY.md): a published export is never removed or changed. Identical-version forks are not automatically certified.
 
 Menu rendering and keyboard navigation no longer require a runner-specific mouse hook. They use the public ViceHook drawing, keyboard and input-blocking contracts. Controller navigation is enabled when the compatible pad API and event/blocking path are available; a connected compatible controller is still needed. Missing menu APIs disable only the affected capability, rather than the HUD core. Nine core SDK exports remain mandatory; menu drawing, keyboard/blocking and notifications are probed independently. Optional extensions are getPadState, blockGameKey, gameInView and getHookKey.
 
