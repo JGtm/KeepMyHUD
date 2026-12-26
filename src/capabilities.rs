@@ -5,26 +5,25 @@ pub struct Capabilities {
     pub render: bool,
     pub keyboard: bool,
     pub controller: bool,
-    pub mouse: bool,
     pub controls: bool,
 }
 impl Capabilities {
     pub fn menu(self) -> bool {
-        self.hud && self.render && (self.keyboard || self.controller || self.mouse)
+        self.hud && self.render && (self.keyboard || self.controller)
     }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
-    fn menu_is_independent_of_mouse_backend() {
+    fn menu_requires_hud_render_and_navigation() {
         let c = Capabilities {
             hud: true,
             render: true,
             keyboard: true,
             ..Capabilities::default()
         };
-        assert!(c.menu() && !c.mouse && !c.controller);
+        assert!(c.menu() && !c.controller);
         assert!(
             Capabilities {
                 keyboard: false,

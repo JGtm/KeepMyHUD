@@ -2,9 +2,10 @@
 from pathlib import Path
 import hashlib
 import zipfile
+import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "1.0.2"
+VERSION = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
 FILES = ["KeepMyHUD.dll", "KeepMyHUD.ini", "README.md", "CHANGELOG.md",
          "LICENSE", "THIRD-PARTY-NOTICES.md"]
 
@@ -23,7 +24,9 @@ def main():
             data.decode("utf-8")
             (dist / name).write_bytes(data)
         payload[name] = data
-    assert VERSION.encode() in payload["KeepMyHUD.dll"]
+    for name in FILES:
+        if name != "LICENSE":
+            assert VERSION.encode() in payload[name], name
     assert b"Debug=false" in payload["KeepMyHUD.ini"]
     # No workstation path in either text or PE strings (UTF-8 and UTF-16LE).
     home = str(Path.home())

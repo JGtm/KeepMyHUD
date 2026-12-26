@@ -803,6 +803,5 @@ mod tests {
         }
         BASE.store(0, Ordering::Release);
         FEATURE.store(0, Ordering::Release);
-        crate::runner::test_trampoline();
     }
 }

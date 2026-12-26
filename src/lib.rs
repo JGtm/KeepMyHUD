@@ -16,7 +16,6 @@ mod menu;
 mod navigation;
 mod notification;
 mod profile;
-mod runner;
 mod schema;
 mod sdk;
 mod stats;
@@ -89,11 +88,19 @@ impl Pad {
                 .any(|v| i32::from(v).abs() > 8689)
     }
 }
+#[derive(Clone, Copy)]
 struct Api {
+    module: usize,
+    owner_push: Option<unsafe extern "C" fn(Handle, *const i8, u32) -> i32>,
+    owner_pop: Option<unsafe extern "C" fn(i32) -> i32>,
+    owner_is_top: Option<unsafe extern "C" fn(i32) -> i32>,
+    owner_top: Option<unsafe extern "C" fn(*mut i8, i32) -> i32>,
+    feature: Option<sdk::Feature>,
+    build: Option<sdk::Build>,
     register: unsafe extern "C" fn(Handle, extern "C" fn()),
     wait: unsafe extern "C" fn(u32),
     version: unsafe extern "C" fn() -> u32,
-    hook_version: unsafe extern "C" fn() -> u32,
+    hook_version: Option<unsafe extern "C" fn() -> u32>,
     base: unsafe extern "C" fn() -> Handle,
     keyboard: Option<unsafe extern "C" fn(Keyboard)>,
     block_input: Option<unsafe extern "C" fn(u32)>,
@@ -102,6 +109,7 @@ struct Api {
     native_exists: unsafe extern "C" fn(u64) -> i32,
     native_init: unsafe extern "C" fn(u64),
     native_push: unsafe extern "C" fn(u64),
+    text_width: Option<unsafe extern "C" fn(*const i8, f32) -> f32>,
     notification: Option<unsafe extern "C" fn(*const i8)>,
     native_call: unsafe extern "C" fn() -> *mut u64,
     get_pad: Option<unsafe extern "C" fn(*mut Pad) -> i32>,
@@ -116,14 +124,13 @@ impl Api {
             unsafe { block(flags) };
         }
     }
-    fn menu_capabilities(&self, mouse: bool, controls: bool) -> capabilities::Capabilities {
+    fn menu_capabilities(&self, controls: bool) -> capabilities::Capabilities {
         let keyboard = self.keyboard.is_some() && self.block_input.is_some();
         capabilities::Capabilities {
             hud: true,
             render: self.draw_rect.is_some() && self.draw_text.is_some(),
             keyboard,
             controller: keyboard && self.get_pad.is_some(),
-            mouse: keyboard && mouse,
             controls,
         }
     }
@@ -288,16 +295,21 @@ extern "C" fn keyboard(key: u32, _: u16, _: u8, _: i32, _: i32, was_down: i32, i
     }
 }
 extern "C" fn script_main() {
-    let api = API.get().unwrap();
+    // Module and hooks live for the process. A repeated script entry must
+    // never install another pair or register a second keyboard callback.
+    static STARTED: OnceLock<()> = OnceLock::new();
+    if STARTED.set(()).is_err() {
+        log("Duplicate script entry ignored");
+        return;
+    }
+    let Some(ref api) = API.get().and_then(sdk::prepare) else {
+        return;
+    };
     let Some(base) = validate(api) else {
         log("Unsupported build/profile; no hooks installed");
         return;
     };
-    log(&format!(
-        "ViceHook SDK version=0x{:06x}; game build={}",
-        unsafe { (api.hook_version)() },
-        profile::BUILD
-    ));
+    log(&format!("Validated game build={}", profile::BUILD));
     BASE.store(base, Ordering::Release);
     if !install(base) {
         return;
@@ -308,15 +320,8 @@ extern "C" fn script_main() {
     menu::init(parent.join("KeepMyHUD.ini"));
     let gate_ready = menu::ready(api);
     let controls = input::controls_ready(api);
-    let keyboard_available = api.keyboard.is_some() && api.block_input.is_some();
-    let rendering_available = api.draw_rect.is_some() && api.draw_text.is_some();
-    let mouse = rendering_available
-        && keyboard_available
-        && controls
-        && input::supported(api)
-        && runner::install();
-    let caps = api.menu_capabilities(mouse, controls);
-    menu::set_capabilities(caps);
+    let caps = api.menu_capabilities(controls);
+    menu::set_capabilities(caps, api);
     if !caps.menu() {
         log(
             "Settings unavailable: rendering/navigation SDK capability missing; HUD remains usable",
@@ -326,16 +331,19 @@ extern "C" fn script_main() {
         log("Settings unavailable: required gameplay gate natives missing; HUD remains usable");
     }
     log(&format!(
-        "Menu capabilities: hud={} render={} keyboard={} controller={} mouse={}",
-        caps.hud, caps.render, caps.keyboard, caps.controller, caps.mouse
+        "Menu capabilities: hud={} render={} keyboard={} controller={}",
+        caps.hud, caps.render, caps.keyboard, caps.controller
     ));
     ARMED.store(true, Ordering::Release);
     if let Some(register) = api.keyboard {
         unsafe { register(keyboard) };
     }
-    log(
-        "KeepMyHUD 1.0.2 ready; individual HUD options; two UI-rule hooks; settings use ViceHook drawing and chained window input",
-    );
+    log(&format!(
+        "KeepMyHUD {} ready; settings={} notifications={}",
+        env!("CARGO_PKG_VERSION"),
+        caps.menu() && gate_ready,
+        api.notification.is_some()
+    ));
     let mut previous = FEATURE.load(Ordering::Acquire);
     let mut report_at = now().saturating_add(60_000);
     loop {
@@ -353,22 +361,7 @@ extern "C" fn script_main() {
 }
 
 fn resolve(module: Handle) -> Option<Api> {
-    let mut api = resolve_with(|name| unsafe { GetProcAddress(module, name.as_ptr()) })?;
-    macro_rules! optional {
-        ($name:literal,$ty:ty) => {{
-            let p = unsafe { GetProcAddress(module, concat!($name, "\0").as_ptr()) };
-            if p == 0 {
-                None
-            } else {
-                Some(unsafe { std::mem::transmute::<usize, $ty>(p) })
-            }
-        }};
-    }
-    api.get_pad = optional!("getPadState", unsafe extern "C" fn(*mut Pad) -> i32);
-    api.block_key = optional!("blockGameKey", unsafe extern "C" fn(i32));
-    api.game_in_view = optional!("gameInView", unsafe extern "C" fn() -> i32);
-    api.hook_key = optional!("getHookKey", unsafe extern "C" fn(i32) -> i32);
-    Some(api)
+    resolve_with(|name| unsafe { GetProcAddress(module, name.as_ptr()) })
 }
 fn resolve_with(mut address: impl FnMut(&'static [u8]) -> usize) -> Option<Api> {
     macro_rules! export {
@@ -381,7 +374,7 @@ fn resolve_with(mut address: impl FnMut(&'static [u8]) -> usize) -> Option<Api> 
             unsafe { std::mem::transmute::<usize, $ty>(p) }
         }};
     }
-    macro_rules! menu_export {
+    macro_rules! optional {
         ($name:literal,$ty:ty) => {{
             let p = address(concat!($name, "\0").as_bytes());
             if p == 0 {
@@ -392,30 +385,41 @@ fn resolve_with(mut address: impl FnMut(&'static [u8]) -> usize) -> Option<Api> 
         }};
     }
     Some(Api {
+        module: 0,
+        owner_push: optional!(
+            "inputOwnerPush",
+            unsafe extern "C" fn(Handle, *const i8, u32) -> i32
+        ),
+        owner_pop: optional!("inputOwnerPop", unsafe extern "C" fn(i32) -> i32),
+        owner_is_top: optional!("inputOwnerIsTop", unsafe extern "C" fn(i32) -> i32),
+        owner_top: optional!("inputOwnerTop", unsafe extern "C" fn(*mut i8, i32) -> i32),
         register: export!(
             "scriptRegister",
             unsafe extern "C" fn(Handle, extern "C" fn())
         ),
         wait: export!("scriptWait", unsafe extern "C" fn(u32)),
         version: export!("getGameVersion", unsafe extern "C" fn() -> u32),
-        hook_version: export!("getHookVersion", unsafe extern "C" fn() -> u32),
+        feature: optional!("getHookFeature", sdk::Feature),
+        build: optional!("getHookBuild", sdk::Build),
+        hook_version: optional!("getHookVersion", unsafe extern "C" fn() -> u32),
         base: export!("getGameBase", unsafe extern "C" fn() -> Handle),
-        keyboard: menu_export!("keyboardHandlerRegister", unsafe extern "C" fn(Keyboard)),
-        block_input: menu_export!("blockGameInput", unsafe extern "C" fn(u32)),
-        draw_rect: menu_export!("drawRect", unsafe extern "C" fn(f32, f32, f32, f32, u32)),
-        draw_text: menu_export!(
+        keyboard: optional!("keyboardHandlerRegister", unsafe extern "C" fn(Keyboard)),
+        block_input: optional!("blockGameInput", unsafe extern "C" fn(u32)),
+        draw_rect: optional!("drawRect", unsafe extern "C" fn(f32, f32, f32, f32, u32)),
+        draw_text: optional!(
             "drawText",
             unsafe extern "C" fn(*const i8, f32, f32, f32, u32, i32)
         ),
         native_exists: export!("nativeExists", unsafe extern "C" fn(u64) -> i32),
         native_init: export!("nativeInit", unsafe extern "C" fn(u64)),
         native_push: export!("nativePush64", unsafe extern "C" fn(u64)),
-        notification: menu_export!("showNotification", unsafe extern "C" fn(*const i8)),
+        text_width: optional!("getTextWidth", unsafe extern "C" fn(*const i8, f32) -> f32),
+        notification: optional!("showNotification", unsafe extern "C" fn(*const i8)),
         native_call: export!("nativeCall", unsafe extern "C" fn() -> *mut u64),
-        get_pad: None,
-        block_key: None,
-        game_in_view: None,
-        hook_key: None,
+        get_pad: optional!("getPadState", unsafe extern "C" fn(*mut Pad) -> i32),
+        block_key: optional!("blockGameKey", unsafe extern "C" fn(i32)),
+        game_in_view: optional!("gameInView", unsafe extern "C" fn() -> i32),
+        hook_key: optional!("getHookKey", unsafe extern "C" fn(i32) -> i32),
     })
 }
 
@@ -439,7 +443,11 @@ unsafe extern "system" fn startup(module: Handle) -> u32 {
     {
         return 0;
     }
-    log("KeepMyHUD 1.0.2 startup; individual HUD settings and INI");
+    log(concat!(
+        "KeepMyHUD ",
+        env!("CARGO_PKG_VERSION"),
+        " startup; individual HUD settings and INI"
+    ));
     let mut pinned = std::ptr::null_mut();
     if unsafe { GetModuleHandleExW(5, startup as *const () as *const u16, &mut pinned) } == 0 {
         log("Cannot pin KeepMyHUD; inactive");
@@ -449,19 +457,12 @@ unsafe extern "system" fn startup(module: Handle) -> u32 {
     for _ in 0..600 {
         let mut vh = std::ptr::null_mut();
         if unsafe { GetModuleHandleExW(1, name.as_ptr(), &mut vh) } != 0 {
-            let Some(api) = resolve(vh) else {
+            let Some(mut api) = resolve(vh) else {
                 log("Required SDK export missing; inactive");
                 return 0;
             };
-            let version = unsafe { (api.hook_version)() };
-            match sdk::classify(version) {
-                sdk::Compatibility::Unreviewed => log(&format!(
-                    "Warning: ViceHook SDK 0x{version:06x} is unreviewed; required exports resolved; continuing with provisional compatibility; ABI/semantics not individually verified"
-                )),
-                sdk::Compatibility::Reviewed => log(&format!(
-                    "ViceHook SDK 0x{version:06x}: reviewed contract; core exports resolved; menu capabilities probed; source review is not an in-game test"
-                )),
-            }
+            // Registration bootstraps the script context required by getHookFeature.
+            api.module = module as usize;
             if API.set(api).is_ok() {
                 unsafe { (API.get().unwrap().register)(module, script_main) };
             }
@@ -534,8 +535,8 @@ mod sdk_export_tests {
         unsafe extern "C" fn stub() {}
         let ptr = stub as *const () as usize;
         let full = resolve_with(|_| ptr).unwrap();
-        let c = full.menu_capabilities(false, false);
-        assert!(c.hud && c.render && c.keyboard && c.menu() && !c.mouse && !c.controller);
+        let c = full.menu_capabilities(false);
+        assert!(c.hud && c.render && c.keyboard && c.menu() && c.controller);
         for missing in [
             b"drawRect\0".as_slice(),
             b"drawText\0",
@@ -543,11 +544,11 @@ mod sdk_export_tests {
             b"blockGameInput\0",
         ] {
             let api = resolve_with(|n| if n == missing { 0 } else { ptr }).unwrap();
-            assert!(api.menu_capabilities(false, false).hud);
-            assert!(!api.menu_capabilities(false, false).menu());
+            assert!(api.menu_capabilities(false).hud);
+            assert!(!api.menu_capabilities(false).menu());
         }
         let no_toast = resolve_with(|n| if n == b"showNotification\0" { 0 } else { ptr }).unwrap();
-        assert!(no_toast.menu_capabilities(false, false).menu());
+        assert!(no_toast.menu_capabilities(false).menu());
     }
     #[test]
     fn pad_layout_and_non_navigation_safety() {
@@ -596,18 +597,35 @@ mod sdk_export_tests {
             })
             .is_some()
         );
-        assert_eq!(names.len(), 14);
+        assert_eq!(names.len(), 25);
         for missing in names {
             let result = resolve_with(|name| if name == missing { 0 } else { ptr });
-            let menu_only = [
+            let optional_export = [
                 b"keyboardHandlerRegister\0".as_slice(),
                 b"blockGameInput\0",
                 b"drawRect\0",
                 b"drawText\0",
                 b"showNotification\0",
+                b"getTextWidth\0",
+                b"inputOwnerPush\0",
+                b"inputOwnerPop\0",
+                b"inputOwnerTop\0",
+                b"inputOwnerIsTop\0",
+                b"getHookFeature\0",
+                b"getHookBuild\0",
+                b"getHookVersion\0",
+                b"getPadState\0",
+                b"blockGameKey\0",
+                b"gameInView\0",
+                b"getHookKey\0",
             ]
             .contains(&missing);
-            assert_eq!(result.is_some(), menu_only, "missing export {:?}", missing);
+            assert_eq!(
+                result.is_some(),
+                optional_export,
+                "missing export {:?}",
+                missing
+            );
         }
     }
 }

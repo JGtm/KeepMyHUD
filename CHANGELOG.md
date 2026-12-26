@@ -1,5 +1,32 @@
 # Changelog
 
+## 1.1.0
+
+### Settings and input
+
+- Navigate settings with the keyboard or controller. The selected row stays highlighted. Mouse navigation and the private runner hook have been removed. Mouse movement can still turn the game camera.
+- Respect other menus that use ViceHook input ownership. KeepMyHUD releases its priority on close, focus loss or interruption and discards queued actions when another menu takes over.
+- Keep Ctrl+F8 working when the menu is unavailable and retry reading an INI that was temporarily locked.
+
+### Startup and compatibility
+
+- Request the ready message and current shortcuts even when the overlay draws directly into the game. Shorten long bindings and omit unavailable shortcuts.
+- Check ViceHook features at script startup when the provider supports it. Log the SDK version and build without classifying versions as reviewed or unreviewed.
+- Guard against repeated script initialization. Keep game profile, memory, signature and hook checks in place.
+
+### Validation
+
+- Passed all 42 automated tests. The development build passed 30 in-game checks.
+- The final 1.1.0 DLL passed all seven smoke checks on VODKA Continued 1.1.1 with VISE 1.0.1 and the ViceHook 0.34.0 bridge. The logs confirmed both startup notifications and managed input ownership. No SDK version warning appeared.
+
+### Updating
+
+Exit the game and replace only KeepMyHUD.dll. Keep your existing KeepMyHUD.ini. The configuration format and default shortcuts are unchanged.
+
+## 1.0.2
+
+- Removed the fixed ViceHook SDK version restriction. Unknown versions produced a diagnostic warning while required exports and game checks remained mandatory.
+
 ## What's new in 1.0.1
 
 ### Added

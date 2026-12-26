@@ -19,7 +19,6 @@ enum Binding {
 enum Phase {
     #[default]
     Closed,
-    Acquiring,
     Open,
     Draining,
 }
@@ -32,11 +31,10 @@ enum CloseReason {
     FocusLost,
     GameplayContextLost,
     CaptureExpired,
-    #[cfg(test)]
-    CaptureRejected,
     WindowChanged,
     WindowInterrupted,
     OverlayUnavailable,
+    OwnerLost,
 }
 impl CloseReason {
     fn drains(self) -> bool {
@@ -53,8 +51,8 @@ struct Lifecycle {
     last_close: Option<CloseReason>,
     save_ms: u64,
     saved_at: u64,
-    click_at: u64,
     tick_gap: u64,
+    read_failed: bool,
 }
 struct State {
     config: Config,
@@ -65,7 +63,6 @@ struct State {
     dirty: bool,
     path: PathBuf,
     message: String,
-    cursor: [f32; 2],
     drain: u64,
     last_tick: u64,
     check_at: u64,
@@ -74,8 +71,8 @@ struct State {
     gate_allowed: bool,
     gate_reason: &'static str,
     lifecycle: Lifecycle,
+    owner: crate::input::Owner,
     caps: Capabilities,
-    mouse: bool,
     navigation: Navigation,
     ready: crate::notification::Ready,
 }
@@ -103,6 +100,7 @@ pub fn init(path: PathBuf) {
     ));
     publish(config.startup, config.mask);
     DEBUG.store(config.debug, Ordering::Relaxed);
+    let file_state = config::file_state(&path);
     let _ = STATE.set(Mutex::new(State {
         enabled: config.startup,
         config,
@@ -112,25 +110,26 @@ pub fn init(path: PathBuf) {
         dirty: false,
         path,
         message: String::new(),
-        cursor: [0.5, 0.5],
         drain: 0,
         last_tick: crate::now(),
         check_at: 0,
-        file_state: None,
+        file_state,
         gate_at: 0,
         gate_allowed: false,
         gate_reason: "waiting for gameplay gate",
         lifecycle: Lifecycle::default(),
+        owner: Default::default(),
         caps: Capabilities::default(),
-        mouse: false,
         navigation: Navigation::default(),
         ready: crate::notification::Ready::default(),
     }));
 }
-pub fn set_capabilities(caps: Capabilities) {
+pub fn set_capabilities(caps: Capabilities, api: &Api) {
     if let Some(state) = STATE.get()
         && let Ok(mut s) = state.lock()
     {
+        s.owner = crate::input::Owner::new(api);
+        crate::log(&format!("Menu input ownership: {}", s.owner.mode()));
         s.caps = caps;
         if !caps.render {
             s.gate_reason = "menu rendering APIs unavailable";
@@ -145,29 +144,36 @@ fn phase(s: &mut State, next: Phase) {
         s.lifecycle.phase = next;
     }
 }
+fn owner_allows_input(s: &mut State) -> bool {
+    if s.owner.allows(s.open) {
+        return true;
+    }
+    close(s, CloseReason::OwnerLost, "input priority changed");
+    s.keys.clear();
+    window::capture(false);
+    false
+}
 fn open(s: &mut State) {
+    if s.open {
+        return;
+    }
+    if !s.owner.acquire() {
+        crate::log("Settings not opened: input owner unavailable");
+        owner_allows_input(s);
+        return;
+    }
     s.open = true;
     s.drain = 0;
-    s.mouse = s.caps.mouse;
     s.navigation.begin();
-    s.message = if s.mouse {
-        String::new()
-    } else {
-        if s.caps.controller {
-            "Keyboard/controller mode; mouse unavailable"
-        } else {
-            "Keyboard mode; mouse unavailable"
-        }
-        .into()
-    };
-    window::discard_pending();
-    phase(s, Phase::Acquiring);
+    s.message.clear();
+    phase(s, Phase::Open);
     crate::debug_log!("Settings opened");
 }
 fn close(s: &mut State, reason: CloseReason, detail: &str) {
     if s.open {
         let now = crate::now();
         s.open = false;
+        s.owner.release();
         s.capture = None;
         s.navigation.clear_actions();
         if !reason.drains() {
@@ -179,16 +185,13 @@ fn close(s: &mut State, reason: CloseReason, detail: &str) {
             s.lifecycle.last_close = Some(reason);
         }
         if crate::menu::DEBUG.load(Ordering::Relaxed) {
-            let evidence = window::evidence();
             crate::log(&format!(
-                "Settings closed: reason={reason:?}; {detail}; phase={:?} tick_gap_ms={} since_tick_ms={} last_save_ms={} since_save_ms={:?} since_click_ms={:?}; {}",
+                "Settings closed: reason={reason:?}; {detail}; phase={:?} tick_gap_ms={} since_tick_ms={} last_save_ms={} since_save_ms={:?}",
                 s.lifecycle.phase,
                 s.lifecycle.tick_gap,
                 now.saturating_sub(s.last_tick),
                 s.lifecycle.save_ms,
                 (s.lifecycle.saved_at != 0).then(|| now.saturating_sub(s.lifecycle.saved_at)),
-                (s.lifecycle.click_at != 0).then(|| now.saturating_sub(s.lifecycle.click_at)),
-                evidence
             ));
         } else if !matches!(
             reason,
@@ -196,7 +199,6 @@ fn close(s: &mut State, reason: CloseReason, detail: &str) {
         ) {
             crate::log(&format!("Settings closed: reason={reason:?}; {detail}"));
         }
-        window::discard_pending();
         phase(
             s,
             if reason.drains() {
@@ -370,6 +372,9 @@ pub fn keyboard(vk: u32, repeat: bool, up: bool) {
         );
         return;
     }
+    if !owner_allows_input(&mut s) {
+        return;
+    }
     if controller(&mut s, vk, repeat, up) {
         return;
     }
@@ -436,11 +441,44 @@ fn gameplay(api: &Api) -> Result<(), &'static str> {
     Ok(())
 }
 
+fn reload_if_changed(s: &mut State) {
+    let current = config::file_state(&s.path);
+    if current.is_none() || current == s.file_state || s.dirty {
+        return;
+    }
+    let Ok(text) = std::fs::read_to_string(&s.path) else {
+        // Leave the last successful stamp intact so a temporary file lock is retried.
+        if !s.lifecycle.read_failed {
+            crate::log("Cannot read changed INI. Keeping settings and retrying.");
+            s.lifecycle.read_failed = true;
+        }
+        return;
+    };
+    if text.trim().is_empty() || config::file_state(&s.path) != current {
+        return;
+    }
+    let (new, warnings) = Config::parse(&text);
+    for warning in warnings {
+        crate::log(&warning);
+    }
+    apply_external(s, new);
+    s.file_state = current;
+    s.lifecycle.read_failed = false;
+}
+
+fn disable_settings(s: &mut State, reason: CloseReason, detail: &str) {
+    AVAILABLE.store(false, Ordering::Release);
+    close(s, reason, detail);
+    if reason != CloseReason::OverlayUnavailable {
+        s.keys.clear();
+    }
+    window::capture(false);
+    persist(s);
+}
+
 pub fn tick(api: &Api, overlay_ready: bool) {
     let Some(state) = STATE.get() else { return };
     let Ok(mut s) = state.lock() else { return };
-    let State { ready, config, .. } = &mut *s;
-    ready.tick(api, config);
     let tick = crate::now();
     s.lifecycle.tick_gap = tick.saturating_sub(s.last_tick);
     let interrupted = window::interrupted();
@@ -464,40 +502,25 @@ pub fn tick(api: &Api, overlay_ready: bool) {
     }
     if tick >= s.check_at {
         s.check_at = tick + 1000;
-        let current = config::file_state(&s.path);
-        if s.file_state.is_some() && current != s.file_state && current.is_some() {
-            if let Ok(text) = std::fs::read_to_string(&s.path) {
-                let (new, warnings) = Config::parse(&text);
-                for w in warnings {
-                    crate::log(&w)
-                }
-                apply_external(&mut s, new);
-            } else {
-                crate::log("External INI could not be read; current configuration retained");
-            }
-        }
-        if current.is_some() {
-            s.file_state = current;
-        }
+        reload_if_changed(&mut s);
     }
     let fg = window::foreground().filter(|_| api.game_in_view.is_none_or(|f| unsafe { f() != 0 }));
+    let State { ready, config, .. } = &mut *s;
+    ready.tick(api, config, fg, tick, overlay_ready);
     if s.open && window::owner().is_some_and(|h| fg != Some(h)) {
         let reason = if fg.is_none() {
             CloseReason::FocusLost
         } else {
             CloseReason::WindowChanged
         };
-        close(
+        disable_settings(
             &mut s,
             reason,
             &format!("foreground={fg:?} owner={:?}", window::owner()),
         );
-        window::capture(false);
-        let _ = crate::runner::capture(false);
-        persist(&mut s);
         return;
     }
-    if fg.is_some() && (s.open || tick >= s.gate_at) {
+    if overlay_ready && fg.is_some() && (s.open || tick >= s.gate_at) {
         s.gate_at = tick + 100;
         match gameplay(api) {
             Ok(()) => s.gate_allowed = true,
@@ -526,17 +549,15 @@ pub fn tick(api: &Api, overlay_ready: bool) {
         } else {
             String::new()
         };
-        close(&mut s, reason, &detail);
-        s.drain = 0;
-        phase(&mut s, Phase::Closed);
-        s.keys.clear();
-        window::capture(false);
-        let _ = crate::runner::capture(false);
+        disable_settings(&mut s, reason, &detail);
+        return;
+    }
+    if !owner_allows_input(&mut s) {
         persist(&mut s);
         return;
     }
     if s.open && (!window::healthy() && !fg.is_some_and(window::install)) {
-        s.message = "Mouse focus unavailable; settings closed".into();
+        s.message = "Window input unavailable; settings closed".into();
         crate::log(&s.message);
         close(
             &mut s,
@@ -555,59 +576,18 @@ pub fn tick(api: &Api, overlay_ready: bool) {
         }
     }
     let block = s.open || crate::now() < s.drain;
-    let mut draw_ready = s.open;
-    if s.mouse && !s.open && block && window::healthy() {
-        if !crate::runner::drain() {
-            s.drain = 0;
-        }
-        window::discard_pending();
-    } else if s.mouse && s.open && window::healthy() {
-        match crate::runner::capture(true) {
-            Ok(ready) => {
-                draw_ready = ready;
-                phase(&mut s, if ready { Phase::Open } else { Phase::Acquiring });
-            }
-            Err(reason) => {
-                fallback_mouse(&mut s, reason);
-                draw_ready = true;
-            }
-        }
-    } else {
-        let _ = crate::runner::capture(false);
-    }
-    let block = s.open || crate::now() < s.drain;
-    if s.open && draw_ready {
-        phase(&mut s, Phase::Open);
-    }
     if !block {
         phase(&mut s, Phase::Closed);
     }
     let window_block = (block || s.navigation.held()) && window::healthy();
-    if s.mouse && block {
-        window::capture(window_block);
-    } else {
-        window::keyboard_capture(window_block);
-    }
+    window::capture(window_block);
     if block {
         suppress_menu(api, s.caps.controls);
     }
-    if s.open && draw_ready {
+    if s.open {
         process_navigation(&mut s);
-        let (click, aspect) = if s.mouse {
-            let old = s.cursor;
-            let result = window::mouse(&mut s.cursor);
-            if old != s.cursor || result.0 {
-                s.navigation.pointer = true;
-            }
-            result
-        } else {
-            (false, window::aspect())
-        };
-        if click && DEBUG.load(Ordering::Relaxed) {
-            s.lifecycle.click_at = crate::now();
-        }
         if s.open {
-            draw(api, &mut s, click, aspect);
+            draw(api, &s, window::aspect());
         }
     }
     // ViceMenu's public per-key guard model: held navigation keys never spill
@@ -615,22 +595,6 @@ pub fn tick(api: &Api, overlay_ready: bool) {
     block_held(api, &s);
     persist(&mut s);
 }
-fn fallback_mouse(s: &mut State, reason: &str) {
-    let mode = if s.caps.controller {
-        "keyboard/controller"
-    } else {
-        "keyboard"
-    };
-    crate::log(&format!(
-        "Mouse capture unavailable: {reason}; {mode} mode retained"
-    ));
-    let _ = crate::runner::capture(false);
-    window::capture(false);
-    s.mouse = false;
-    s.navigation.pointer = false;
-    s.message = format!("Mouse unavailable; use {mode}");
-}
-
 fn activate(s: &mut State, item: usize, confirm: bool) {
     let old = s.config.clone();
     match item {
@@ -655,7 +619,7 @@ fn activate(s: &mut State, item: usize, confirm: bool) {
     }
 }
 fn process_navigation(s: &mut State) {
-    while s.open {
+    while s.open && owner_allows_input(s) {
         let Some(action) = s.navigation.pop() else {
             break;
         };
@@ -710,7 +674,7 @@ fn text(api: &Api, value: &str, x: f32, y: f32, size: f32, color: u32, align: i3
     }
 }
 
-fn draw(api: &Api, s: &mut State, click: bool, aspect: f32) {
+fn draw(api: &Api, s: &State, aspect: f32) {
     let w = (0.60 * aspect).min(0.88);
     let x = (1.0 - w) * 0.5;
     let y = 0.11;
@@ -728,7 +692,7 @@ fn draw(api: &Api, s: &mut State, click: bool, aspect: f32) {
     );
     text(
         api,
-        "1.0.2",
+        env!("CARGO_PKG_VERSION"),
         x + w - 0.020 * aspect,
         y + 0.025,
         0.015,
@@ -751,18 +715,8 @@ fn draw(api: &Api, s: &mut State, click: bool, aspect: f32) {
     ];
     for (i, (label, value)) in rows.into_iter().enumerate() {
         let ry = y + 0.073 + i as f32 * 0.043;
-        let hovered = s.cursor[0] >= x
-            && s.cursor[0] <= x + w
-            && s.cursor[1] >= ry
-            && s.cursor[1] < ry + 0.040;
         let heading = matches!(i, 0 | 3 | 9);
-        if !heading
-            && (if s.navigation.pointer {
-                hovered
-            } else {
-                s.navigation.selected == i
-            })
-        {
+        if !heading && s.navigation.selected == i {
             rect(
                 api,
                 x + 0.009 * aspect,
@@ -815,10 +769,6 @@ fn draw(api: &Api, s: &mut State, click: bool, aspect: f32) {
                 2,
             );
         }
-        if click && hovered && !heading {
-            s.navigation.selected = i;
-            activate(s, i, true);
-        }
     }
     let by = y + 0.626;
     for (i, label) in ["Reset defaults", "Close"].into_iter().enumerate() {
@@ -830,22 +780,13 @@ fn draw(api: &Api, s: &mut State, click: bool, aspect: f32) {
             by,
             bw,
             0.044,
-            if !s.navigation.pointer && s.navigation.selected == 12 + i {
+            if s.navigation.selected == 12 + i {
                 0x665080FF
             } else {
                 0x424A60FF
             },
         );
         text(api, label, bx + bw * 0.5, by + 0.010, 0.017, 0xFFFFFFFF, 1);
-        if click
-            && s.cursor[0] >= bx
-            && s.cursor[0] <= bx + bw
-            && s.cursor[1] >= by
-            && s.cursor[1] < by + 0.044
-        {
-            s.navigation.selected = 12 + i;
-            activate(s, 12 + i, true);
-        }
     }
     let status = if s.capture.is_some() {
         "Press a combination. Escape cancels."
@@ -868,14 +809,10 @@ fn draw(api: &Api, s: &mut State, click: bool, aspect: f32) {
     );
     text(
         api,
-        if s.mouse && s.caps.controller {
-            "Mouse / Arrows / Enter / Esc | D-pad / A / B"
-        } else if s.mouse {
-            "Mouse / Arrows / Enter / Esc"
-        } else if s.caps.controller {
-            "Arrows / Enter / Esc | D-pad / A / B | No mouse"
+        if s.caps.controller {
+            "Arrows / Enter / Esc | D-pad / A / B"
         } else {
-            "Arrows / Enter / Esc | Mouse unavailable"
+            "Arrows / Enter / Esc"
         },
         x + w * 0.5,
         y + 0.735,
@@ -883,24 +820,6 @@ fn draw(api: &Api, s: &mut State, click: bool, aspect: f32) {
         0x959BAAFF,
         1,
     );
-    if s.open && s.mouse {
-        rect(
-            api,
-            s.cursor[0],
-            s.cursor[1],
-            0.010 * aspect,
-            0.003,
-            0xFFFFFFFF,
-        );
-        rect(
-            api,
-            s.cursor[0],
-            s.cursor[1],
-            0.003 * aspect,
-            0.014,
-            0xFFFFFFFF,
-        )
-    }
 }
 #[cfg(test)]
 mod tests {
@@ -911,13 +830,12 @@ mod tests {
         let mut s = State {
             config: Config::default(),
             enabled: false,
-            open: true,
-            capture: Some(Binding::Menu),
+            open: false,
+            capture: None,
             keys: Keys::default(),
             dirty: false,
             path: PathBuf::new(),
             message: String::new(),
-            cursor: [0.5, 0.5],
             drain: 0,
             last_tick: 0,
             check_at: 0,
@@ -926,8 +844,8 @@ mod tests {
             gate_allowed: false,
             gate_reason: "waiting for gameplay gate",
             lifecycle: Lifecycle::default(),
+            owner: Default::default(),
             caps: Capabilities::default(),
-            mouse: false,
             navigation: Navigation::default(),
             ready: crate::notification::Ready::default(),
         };
@@ -939,13 +857,12 @@ mod tests {
             CloseReason::FocusLost,
             CloseReason::GameplayContextLost,
             CloseReason::CaptureExpired,
-            CloseReason::CaptureRejected,
             CloseReason::WindowChanged,
             CloseReason::WindowInterrupted,
             CloseReason::OverlayUnavailable,
         ] {
             open(&mut s);
-            assert_eq!(s.lifecycle.phase, Phase::Acquiring);
+            assert_eq!(s.lifecycle.phase, Phase::Open);
             phase(&mut s, Phase::Open);
             s.capture = Some(Binding::Menu);
             close(&mut s, reason, "test decision");
@@ -1057,7 +974,14 @@ mod tests {
             keyboard: Some(key),
             wait: uint,
             version: value,
-            hook_version: value,
+            hook_version: Some(value),
+            module: 0,
+            owner_push: None,
+            owner_pop: None,
+            owner_top: None,
+            owner_is_top: None,
+            feature: None,
+            build: None,
             base,
             block_input: Some(uint),
             draw_rect: Some(rect),
@@ -1065,6 +989,7 @@ mod tests {
             native_exists: exists,
             native_init: init,
             native_push: push,
+            text_width: None,
             notification: Some(notify),
             native_call: call,
             get_pad: None,
@@ -1080,10 +1005,7 @@ mod tests {
         assert_eq!(LAST_TEXT.lock().unwrap().len(), 255);
         super::text(&api, &"y".repeat(256), 0.0, 0.0, 0.01, 0, 0);
         assert_eq!(LAST_TEXT.lock().unwrap().len(), 255);
-        DEBUG.store(false, Ordering::Relaxed);
-        let counts = input::counts();
         input::suppress(&api);
-        assert_eq!(input::counts(), counts);
         let requests = REQUESTS.lock().unwrap();
         assert_eq!(requests.len(), 6);
         assert_eq!(requests[0], (0xf863094301664992, vec![0, 0x07ce1e61, 1]));
@@ -1093,10 +1015,6 @@ mod tests {
             && args[0] == 0
             && args[2] == 1));
         drop(requests);
-        DEBUG.store(true, Ordering::Relaxed);
-        input::suppress(&api);
-        assert_eq!(input::counts(), (counts.0 + 6, counts.1 + 6));
-        DEBUG.store(false, Ordering::Relaxed);
         let mut s = State {
             config: Config::default(),
             enabled: true,
@@ -1106,7 +1024,6 @@ mod tests {
             dirty: false,
             path: PathBuf::new(),
             message: String::new(),
-            cursor: [0.5, 0.5],
             drain: 0,
             last_tick: 0,
             check_at: 0,
@@ -1115,14 +1032,16 @@ mod tests {
             gate_allowed: false,
             gate_reason: "waiting for gameplay gate",
             lifecycle: Lifecycle::default(),
+            owner: Default::default(),
             caps: Capabilities::default(),
-            mouse: false,
             navigation: Navigation::default(),
             ready: crate::notification::Ready::default(),
         };
         for (row, bit) in [(4, 4), (5, 8), (6, 16), (7, 2), (8, 1)] {
-            s.cursor = [0.5, 0.11 + 0.073 + row as f32 * 0.043 + 0.020];
-            draw(&api, &mut s, true, 9.0 / 16.0);
+            s.navigation.selected = row;
+            draw(&api, &s, 9.0 / 16.0);
+            s.navigation.push(Action::Confirm);
+            process_navigation(&mut s);
             assert_eq!(s.config.mask & bit, 0);
             assert!(s.dirty);
         }
@@ -1134,9 +1053,11 @@ mod tests {
         phase(&mut s, Phase::Open);
         for i in 0..200 {
             let row = [4, 5, 6, 7, 8][i % 5];
-            s.cursor = [0.5, 0.11 + 0.073 + row as f32 * 0.043 + 0.020];
+            s.navigation.selected = row;
             let before = s.config.mask;
-            draw(&api, &mut s, true, 9.0 / 16.0);
+            draw(&api, &s, 9.0 / 16.0);
+            s.navigation.push(Action::Confirm);
+            process_navigation(&mut s);
             let bit = 1 << [2, 3, 4, 1, 0][i % 5];
             assert_eq!(s.config.mask, before ^ bit);
             persist(&mut s);
@@ -1149,8 +1070,6 @@ mod tests {
             assert!(s.open && s.capture.is_none());
             assert_eq!(s.lifecycle.last_close, None);
         }
-        // A coincident VK_GAMEPAD event cannot be identified as mouse-generated
-        // by this SDK. Preserve the controller safety behavior and name it.
         assert!(controller(&mut s, 0xc3, false, false));
         assert!(!s.open);
         assert_eq!(s.lifecycle.last_close, Some(CloseReason::ControllerInput));
@@ -1158,12 +1077,16 @@ mod tests {
         std::fs::remove_file(&s.path).unwrap();
         std::fs::remove_dir(dir).unwrap();
         open(&mut s);
-        s.cursor = [0.42, 0.11 + 0.626 + 0.020];
-        draw(&api, &mut s, true, 9.0 / 16.0);
+        s.navigation.selected = 12;
+        draw(&api, &s, 9.0 / 16.0);
+        s.navigation.push(Action::Confirm);
+        process_navigation(&mut s);
         assert_eq!(s.config, Config::default());
         assert!(s.enabled);
-        s.cursor = [0.59, 0.11 + 0.626 + 0.020];
-        draw(&api, &mut s, true, 9.0 / 16.0);
+        s.navigation.selected = 13;
+        draw(&api, &s, 9.0 / 16.0);
+        s.navigation.push(Action::Confirm);
+        process_navigation(&mut s);
         assert!(!s.open && s.capture.is_none());
     }
     #[test]
@@ -1188,13 +1111,28 @@ mod tests {
     }
     #[test]
     fn sdk_versions_are_diagnostic_only() {
-        use crate::sdk::{Compatibility, classify};
-
-        assert_eq!(classify(0x302), Compatibility::Reviewed);
-        assert_eq!(classify(0x601), Compatibility::Reviewed);
-        assert_eq!(classify(0x700), Compatibility::Unreviewed);
-        assert_eq!(classify(0x1e00), Compatibility::Unreviewed);
-        assert_eq!(classify(0x2000), Compatibility::Unreviewed);
+        unsafe extern "C" fn bridge() -> u32 {
+            0x2200
+        }
+        unsafe extern "C" fn future() -> u32 {
+            u32::MAX
+        }
+        unsafe extern "C" fn available(_: *const i8) -> i32 {
+            1
+        }
+        unsafe extern "C" fn unused() {}
+        let mut raw = crate::resolve_with(|_| unused as *const () as usize).unwrap();
+        raw.feature = Some(available);
+        raw.build = None;
+        for version in [
+            Some(bridge as unsafe extern "C" fn() -> u32),
+            Some(future),
+            None,
+        ] {
+            raw.hook_version = version;
+            let caps = crate::sdk::prepare(&raw).unwrap().menu_capabilities(false);
+            assert!(caps.menu() && caps.controller);
+        }
     }
 }
 
@@ -1246,11 +1184,19 @@ mod universal_tests {
             keyboard: Some(keyboard),
             wait: uint,
             version: value,
-            hook_version: value,
+            hook_version: Some(value),
+            module: 0,
+            owner_push: None,
+            owner_pop: None,
+            owner_top: None,
+            owner_is_top: None,
+            feature: None,
+            build: None,
             base,
             block_input: Some(uint),
             draw_rect: Some(rect),
             draw_text: Some(text),
+            text_width: None,
             notification: Some(notify),
             native_exists: exists,
             native_init: init,
@@ -1272,7 +1218,6 @@ mod universal_tests {
             dirty: false,
             path: PathBuf::new(),
             message: String::new(),
-            cursor: [0.5, 0.5],
             drain: 0,
             last_tick: 0,
             check_at: 0,
@@ -1281,8 +1226,8 @@ mod universal_tests {
             gate_allowed: true,
             gate_reason: "test",
             lifecycle: Lifecycle::default(),
-            caps: api.menu_capabilities(false, false),
-            mouse: false,
+            owner: crate::input::Owner::new(api),
+            caps: api.menu_capabilities(false),
             navigation: Navigation::default(),
             ready: crate::notification::Ready::default(),
         }
@@ -1302,19 +1247,19 @@ mod universal_tests {
         controller(s, vk, false, true);
     }
     #[test]
-    fn keyboard_and_controller_reach_all_settings_without_mouse() {
+    fn keyboard_and_controller_reach_all_settings() {
         let _serial = crate::TEST_STATE.lock().unwrap();
         let api = api();
         let mut s = state(&api);
         open(&mut s);
-        assert!(s.caps.menu() && s.caps.controller && !s.mouse);
+        assert!(s.caps.menu() && s.caps.controller);
         FLAGS.store(0, Ordering::Relaxed);
         NATIVE.store(0, Ordering::Relaxed);
         suppress_menu(&api, false);
         assert_eq!(FLAGS.load(Ordering::Relaxed), 3);
         assert_eq!(NATIVE.load(Ordering::Relaxed), 0);
         HIGHLIGHT.store(false, Ordering::Relaxed);
-        draw(&api, &mut s, false, 0.56);
+        draw(&api, &s, 0.56);
         assert!(HIGHLIGHT.load(Ordering::Relaxed));
         press(&mut s, 0x28);
         assert_eq!(s.navigation.selected, 2);
@@ -1368,15 +1313,11 @@ mod universal_tests {
         assert!(!s.open && s.lifecycle.last_close == Some(CloseReason::Escape));
     }
     #[test]
-    fn mouse_failure_keeps_menu_and_release_guards_do_not_replay_actions() {
+    fn release_guards_do_not_replay_actions() {
         let _serial = crate::TEST_STATE.lock().unwrap();
         let mut api = api();
         let mut s = state(&api);
-        s.caps.mouse = true;
         open(&mut s);
-        assert!(s.mouse);
-        fallback_mouse(&mut s, "synthetic rejection");
-        assert!(s.open && !s.mouse && s.caps.menu());
         s.navigation.selected = 13;
         s.navigation.key_state(0x0d, false, true);
         s.navigation.push(Action::Confirm);
@@ -1398,5 +1339,171 @@ mod universal_tests {
         open(&mut s);
         controller(&mut s, 0xc7, false, false);
         assert_eq!(s.lifecycle.last_close, Some(CloseReason::ControllerInput));
+    }
+
+    // Simulate another plugin taking priority without removing our entry.
+    static TOP: AtomicUsize = AtomicUsize::new(0);
+    static PUSHES: AtomicUsize = AtomicUsize::new(0);
+    static POPS: AtomicUsize = AtomicUsize::new(0);
+    static RESULT: AtomicUsize = AtomicUsize::new(0);
+    unsafe extern "C" fn owner_push(module: crate::Handle, name: *const i8, mask: u32) -> i32 {
+        PUSHES.fetch_add(1, Ordering::Relaxed);
+        if module as usize != 42
+            || mask != 0
+            || name.is_null()
+            || unsafe { std::ffi::CStr::from_ptr(name) } != c"KeepMyHUD"
+        {
+            return 0;
+        }
+        let result = RESULT.load(Ordering::Relaxed);
+        TOP.store(result, Ordering::Relaxed);
+        if result == 0 { 0 } else { 7 }
+    }
+    unsafe extern "C" fn owner_pop(id: i32) -> i32 {
+        if id != 7 {
+            return 0;
+        }
+        POPS.fetch_add(1, Ordering::Relaxed);
+        let _ = TOP.compare_exchange(7, 0, Ordering::Relaxed, Ordering::Relaxed);
+        1
+    }
+    unsafe extern "C" fn owner_top(_: *mut i8, _: i32) -> i32 {
+        TOP.load(Ordering::Relaxed) as i32
+    }
+    unsafe extern "C" fn owner_is_top(id: i32) -> i32 {
+        i32::from(TOP.load(Ordering::Relaxed) == id as usize)
+    }
+    fn managed() -> Api {
+        TOP.store(0, Ordering::Relaxed);
+        PUSHES.store(0, Ordering::Relaxed);
+        POPS.store(0, Ordering::Relaxed);
+        RESULT.store(7, Ordering::Relaxed);
+        Api {
+            module: 42,
+            owner_push: Some(owner_push),
+            owner_pop: Some(owner_pop),
+            owner_top: Some(owner_top),
+            owner_is_top: Some(owner_is_top),
+            ..api()
+        }
+    }
+
+    #[test]
+    fn owner_balanced_across_open_close_focus_loss_and_drop() {
+        let _serial = crate::TEST_STATE.lock().unwrap();
+        let mut s = state(&managed());
+        for reason in [
+            CloseReason::Escape,
+            CloseReason::FocusLost,
+            CloseReason::WindowInterrupted,
+            CloseReason::CaptureExpired,
+            CloseReason::OverlayUnavailable,
+        ] {
+            open(&mut s);
+            open(&mut s);
+            assert!(s.open && owner_allows_input(&mut s));
+            close(&mut s, reason, "test");
+            close(&mut s, reason, "duplicate");
+            assert_eq!(TOP.load(Ordering::Relaxed), 0);
+        }
+        open(&mut s);
+        drop(s);
+        assert_eq!(PUSHES.load(Ordering::Relaxed), 6);
+        assert_eq!(POPS.load(Ordering::Relaxed), 6);
+    }
+    #[test]
+    fn owner_rejects_busy_failed_and_superseded_push() {
+        let _serial = crate::TEST_STATE.lock().unwrap();
+        let mut s = state(&managed());
+        TOP.store(99, Ordering::Relaxed);
+        open(&mut s);
+        assert!(!s.open);
+        assert_eq!(PUSHES.load(Ordering::Relaxed), 0);
+        TOP.store(0, Ordering::Relaxed);
+        RESULT.store(0, Ordering::Relaxed);
+        open(&mut s);
+        assert!(!s.open);
+        assert_eq!(POPS.load(Ordering::Relaxed), 0);
+        RESULT.store(99, Ordering::Relaxed);
+        open(&mut s);
+        assert!(!s.open);
+        assert_eq!(POPS.load(Ordering::Relaxed), 1);
+        assert_eq!(TOP.load(Ordering::Relaxed), 99);
+    }
+    #[test]
+    fn priority_loss_cancels_both_devices_and_pending_actions() {
+        let _serial = crate::TEST_STATE.lock().unwrap();
+        let mut s = state(&managed());
+        open(&mut s);
+        let before = s.enabled;
+        s.navigation.key_state(0x0d, false, true);
+        s.navigation.push(Action::Confirm);
+        controller(&mut s, 0xcc, false, false);
+        assert!(s.navigation.held());
+        TOP.store(99, Ordering::Relaxed);
+        process_navigation(&mut s);
+        assert_eq!(s.lifecycle.last_close, Some(CloseReason::OwnerLost));
+        assert!(!s.open && !s.navigation.held() && s.navigation.pop().is_none());
+        assert_eq!(s.drain, 0);
+        assert_eq!(s.enabled, before);
+        assert_eq!(POPS.load(Ordering::Relaxed), 1);
+        assert_eq!(TOP.load(Ordering::Relaxed), 99);
+        TOP.store(0, Ordering::Relaxed);
+        open(&mut s);
+        process_navigation(&mut s);
+        assert!(s.open && s.enabled == before);
+        pad_press(&mut s, 0xc4);
+        assert!(!s.open);
+        assert_eq!(POPS.load(Ordering::Relaxed), 2);
+    }
+    #[test]
+    fn incomplete_owner_api_never_pushes_without_release() {
+        let _serial = crate::TEST_STATE.lock().unwrap();
+        let mut api = managed();
+        api.owner_pop = None;
+        let mut s = state(&api);
+        open(&mut s);
+        assert!(s.open);
+        TOP.store(99, Ordering::Relaxed);
+        assert!(!owner_allows_input(&mut s));
+        assert!(!s.open);
+        assert_eq!(PUSHES.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn hud_only_toggle_survives_ticks_but_not_focus_loss() {
+        let _serial = crate::TEST_STATE.lock().unwrap();
+        let mut s = state(&api());
+        let initial = s.enabled;
+        s.keys.event(0x11, false, false);
+        disable_settings(&mut s, CloseReason::OverlayUnavailable, "test");
+        press(&mut s, 0x77);
+        assert_ne!(s.enabled, initial);
+        disable_settings(&mut s, CloseReason::FocusLost, "test");
+        press(&mut s, 0x77);
+        assert_ne!(s.enabled, initial);
+    }
+    #[test]
+    fn reload_retries_after_read_failure_without_another_edit() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let _serial = crate::TEST_STATE.lock().unwrap();
+        let mut s = state(&api());
+        s.path = std::env::temp_dir().join(format!("KeepMyHUD-reload-{}.ini", std::process::id()));
+        let mut config = s.config.clone();
+        config.menu = Chord::parse("Shift+F6").unwrap();
+        config::save(&s.path, &config).unwrap();
+        let lock = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&s.path)
+            .unwrap();
+        reload_if_changed(&mut s);
+        assert_ne!(s.config, config);
+        assert!(s.file_state.is_none());
+        drop(lock);
+        reload_if_changed(&mut s);
+        assert_eq!(s.config, config);
+        assert!(s.file_state.is_some());
+        std::fs::remove_file(s.path).unwrap();
     }
 }

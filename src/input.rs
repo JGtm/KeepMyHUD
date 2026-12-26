@@ -1,20 +1,5 @@
 //! Original per-frame control requests, from the script fiber only.
-//! No camera/runner hooks or state writes. Unknown mouse backend: navigation stays available.
 use crate::Api;
-use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-static RUNNER_063: AtomicBool = AtomicBool::new(false);
-pub fn runner_063() -> bool {
-    RUNNER_063.load(Ordering::Acquire)
-}
-static CALLS: AtomicU64 = AtomicU64::new(0);
-static RETURNS: AtomicU64 = AtomicU64::new(0);
-pub fn counts() -> (u64, u64) {
-    (
-        CALLS.load(Ordering::Relaxed),
-        RETURNS.load(Ordering::Relaxed),
-    )
-}
 pub const DISABLE: u64 = 0xf863094301664992;
 pub const ACTIONS: [u32; 6] = [
     0x07ce1e61, // input_attack
@@ -24,54 +9,6 @@ pub const ACTIONS: [u32; 6] = [
     0x27ad4433, // input_veh_passenger_attack
     0xee2804d0, // input_veh_passenger_aim
 ];
-#[link(name = "bcrypt")]
-unsafe extern "system" {
-    fn BCryptOpenAlgorithmProvider(
-        out: *mut *mut c_void,
-        name: *const u16,
-        implementation: *const u16,
-        flags: u32,
-    ) -> i32;
-    fn BCryptHash(
-        algorithm: *mut c_void,
-        secret: *const u8,
-        secret_len: u32,
-        input: *const u8,
-        input_len: u32,
-        output: *mut u8,
-        output_len: u32,
-    ) -> i32;
-    fn BCryptCloseAlgorithmProvider(algorithm: *mut c_void, flags: u32) -> i32;
-}
-fn sha256(bytes: &[u8]) -> Option<[u8; 32]> {
-    let len = u32::try_from(bytes.len()).ok()?;
-    let mut handle = std::ptr::null_mut();
-    let name: Vec<u16> = "SHA256".encode_utf16().chain(Some(0)).collect();
-    if unsafe { BCryptOpenAlgorithmProvider(&mut handle, name.as_ptr(), std::ptr::null(), 0) } < 0 {
-        return None;
-    }
-    let mut hash = [0; 32];
-    let status = unsafe {
-        BCryptHash(
-            handle,
-            std::ptr::null(),
-            0,
-            bytes.as_ptr(),
-            len,
-            hash.as_mut_ptr(),
-            32,
-        )
-    };
-    unsafe { BCryptCloseAlgorithmProvider(handle, 0) };
-    if status < 0 { None } else { Some(hash) }
-}
-fn backend(hash: &str) -> Option<&'static str> {
-    match hash {
-        "de963401c671b865945313f6e2ec27b53efca6f6f5e51b63e091e5465159c471" => Some("VODKA 0.6.3"),
-        "19043e468089703b21f64eff8963138685ce194f60ef6ed1f82b6b791fe1e037" => Some("VODKA 0.5.5"),
-        _ => None,
-    }
-}
 pub fn controls_ready(api: &Api) -> bool {
     if unsafe { (api.native_exists)(DISABLE) } == 0 {
         crate::log(
@@ -93,46 +30,11 @@ pub fn controls_ready(api: &Api) -> bool {
     }
     true
 }
-pub fn supported(api: &Api) -> bool {
-    if unsafe { (api.native_exists)(DISABLE) } == 0 {
-        crate::log("Mouse capture unavailable: DISABLE_CONTROL_ACTION is missing");
-        return false;
-    }
-    let name = std::env::current_exe()
-        .ok()
-        .and_then(|p| std::fs::read(p).ok())
-        .and_then(|b| sha256(&b))
-        .map(|h| h.iter().map(|b| format!("{b:02x}")).collect::<String>());
-    let Some(name) = name else {
-        crate::log("Mouse capture unavailable: runner fingerprint could not be read");
-        return false;
-    };
-    let Some(version) = backend(&name) else {
-        crate::log(&format!(
-            "Mouse capture unavailable: unverified input backend SHA-256={name}; keyboard/controller menu and HUD remain available"
-        ));
-        return false;
-    };
-    RUNNER_063.store(
-        name == "de963401c671b865945313f6e2ec27b53efca6f6f5e51b63e091e5465159c471",
-        Ordering::Release,
-    );
-    crate::log(&format!(
-        "Input backend {version}, SHA-256={name}; Attack/Aim safeguards only; camera capture requires verified raw-source hook"
-    ));
-    true
-}
 pub fn suppress(api: &Api) {
     // Native p0=0, p1=action Hash, p2=true (three zero-extended VM cells).
     // Reissue only while open/closing drain. Never ENABLE: it could undo a
     // different script's suppression. Original requests expire with their frame.
-    // Beta.2's two Look requests were ineffective. Camera isolation is now
-    // exclusively at the runner's raw source; keep only the existing safeguards.
-    let debug = crate::menu::DEBUG.load(Ordering::Relaxed);
     for action in &ACTIONS {
-        if debug {
-            CALLS.fetch_add(1, Ordering::Relaxed);
-        }
         unsafe {
             (api.native_init)(DISABLE);
             (api.native_push)(0);
@@ -140,28 +42,92 @@ pub fn suppress(api: &Api) {
             (api.native_push)(1);
             (api.native_call)();
         }
-        if debug {
-            RETURNS.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+// The SDK removes records by module at unload. Never call host code from
+// DllMain. Only the menu state mutex protects this non-copyable token.
+struct Stack {
+    module: usize,
+    push: unsafe extern "C" fn(crate::Handle, *const i8, u32) -> i32,
+    pop: unsafe extern "C" fn(i32) -> i32,
+    is_top: unsafe extern "C" fn(i32) -> i32,
+}
+#[derive(Default)]
+pub struct Owner {
+    top: Option<unsafe extern "C" fn(*mut i8, i32) -> i32>,
+    stack: Option<Stack>,
+    id: Option<i32>,
+}
+impl Owner {
+    pub fn new(api: &Api) -> Self {
+        let stack = match (
+            api.owner_push,
+            api.owner_pop,
+            api.owner_is_top,
+            api.owner_top,
+        ) {
+            (Some(push), Some(pop), Some(is_top), Some(_)) if api.module != 0 => Some(Stack {
+                module: api.module,
+                push,
+                pop,
+                is_top,
+            }),
+            _ => None,
+        };
+        Self {
+            top: api.owner_top,
+            stack,
+            id: None,
+        }
+    }
+    pub fn mode(&self) -> &'static str {
+        if self.stack.is_some() {
+            "managed"
+        } else if self.top.is_some() {
+            "observe only"
+        } else {
+            "legacy"
+        }
+    }
+    pub fn allows(&self, open: bool) -> bool {
+        let Some(top) = self.top else { return true };
+        if open && let Some(stack) = &self.stack {
+            return self.id.is_some_and(|id| unsafe { (stack.is_top)(id) != 0 });
+        }
+        // Both hosts allow a null buffer with capacity zero.
+        unsafe { top(std::ptr::null_mut(), 0) == 0 }
+    }
+    pub fn acquire(&mut self) -> bool {
+        if self.id.is_some() || !self.allows(false) {
+            return false;
+        }
+        let Some(stack) = &self.stack else {
+            return true;
+        };
+        // Priority only. Keep the existing per-frame keyboard/pad blocks
+        // so an interrupted script cannot leave a permanent game input mask.
+        let id = unsafe { (stack.push)(stack.module as crate::Handle, c"KeepMyHUD".as_ptr(), 0) };
+        if id <= 0 {
+            return false;
+        }
+        self.id = Some(id);
+        if !self.allows(true) {
+            self.release();
+            return false;
+        }
+        true
+    }
+    pub fn release(&mut self) {
+        if let (Some(stack), Some(id)) = (&self.stack, self.id.take())
+            && unsafe { (stack.pop)(id) } == 0
+        {
+            crate::log("Input owner already absent on release");
         }
     }
 }
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn crypto_and_backend_identity() {
-        assert_eq!(
-            sha256(b"abc")
-                .unwrap()
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect::<String>(),
-            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-        );
-        assert_eq!(backend("unknown"), None);
-        assert_eq!(
-            backend("de963401c671b865945313f6e2ec27b53efca6f6f5e51b63e091e5465159c471"),
-            Some("VODKA 0.6.3")
-        );
+impl Drop for Owner {
+    fn drop(&mut self) {
+        self.release();
     }
 }

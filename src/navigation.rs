@@ -35,7 +35,6 @@ pub const fn pad(vk: u32) -> Option<Action> {
 }
 pub struct Navigation {
     pub selected: usize,
-    pub pointer: bool,
     pending: VecDeque<Action>,
     keys: u8,
     pads: u32,
@@ -44,7 +43,6 @@ impl Default for Navigation {
     fn default() -> Self {
         Self {
             selected: 1,
-            pointer: false,
             pending: VecDeque::new(),
             keys: 0,
             pads: 0,
@@ -55,7 +53,6 @@ impl Navigation {
     pub fn begin(&mut self) {
         self.clear();
         self.selected = 1;
-        self.pointer = false;
     }
     pub fn clear_actions(&mut self) {
         self.pending.clear();
@@ -102,7 +99,6 @@ impl Navigation {
         self.keys != 0 || self.pad_held()
     }
     pub fn push(&mut self, action: Action) {
-        self.pointer = false;
         if self.pending.len() < 32 {
             self.pending.push_back(action);
         }

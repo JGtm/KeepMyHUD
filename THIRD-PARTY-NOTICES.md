@@ -1,4 +1,4 @@
-# Third-party notices - KeepMyHUD 1.0.1
+# Third-party notices - KeepMyHUD 1.1.0
 
 KeepMyHUD is MIT licensed; see LICENSE. No third-party Rust crates are added by the application. The DLL statically links MinHook and the Rust standard library/runtime, with the MSVC static CRT. Windows system DLLs remain external.
 
