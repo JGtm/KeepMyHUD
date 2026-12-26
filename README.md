@@ -2,6 +2,8 @@
 
 Keep GTA VI's original health, stamina, focus, bank balance and cash indicators visible. Configure each separately. Original values, animations and higher-priority HUD suppression remain in control. No replacement HUD or input simulation.
 
+[![Ko-fi](https://img.shields.io/badge/Ko--fi-Support%20me-FF5E5B?style=for-the-badge&logo=ko-fi&logoColor=white)](https://ko-fi.com/neocromicon)
+
 ## Features
 
 - Five independent HUD options, in-game settings and configurable hotkeys.
@@ -140,5 +142,3 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
 The compiled DLL and configuration files will be available in `dist/`.
 
 To create the Windows x64 ZIP and SHA256SUMS.txt, run python tools/package_release.py with Python 3.11 or newer after the build. The package uses the repository sample INI. Keep personal settings outside dist/.
-
-gta6repo-claim-4e2e7efc9436f5
