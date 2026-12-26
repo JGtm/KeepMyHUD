@@ -188,16 +188,9 @@ fn log(line: &str) {
     }
 }
 
-fn supported_hook_version(version: u32) -> bool {
-    sdk::classify(version) != sdk::Compatibility::Unsupported
-}
-
 fn validate(api: &Api) -> Option<usize> {
     let base = unsafe { (api.base)() } as usize;
-    if base == 0
-        || unsafe { (api.version)() } != profile::BUILD
-        || !supported_hook_version(unsafe { (api.hook_version)() })
-    {
+    if base == 0 || unsafe { (api.version)() } != profile::BUILD {
         return None;
     }
     let pe_offset = read::<u32>(base + 0x3c)? as usize;
@@ -341,7 +334,7 @@ extern "C" fn script_main() {
         unsafe { register(keyboard) };
     }
     log(
-        "KeepMyHUD 1.0.1 ready; individual HUD options; two UI-rule hooks; settings use ViceHook drawing and chained window input",
+        "KeepMyHUD 1.0.2 ready; individual HUD options; two UI-rule hooks; settings use ViceHook drawing and chained window input",
     );
     let mut previous = FEATURE.load(Ordering::Acquire);
     let mut report_at = now().saturating_add(60_000);
@@ -446,7 +439,7 @@ unsafe extern "system" fn startup(module: Handle) -> u32 {
     {
         return 0;
     }
-    log("KeepMyHUD 1.0.1 startup; individual HUD settings and INI");
+    log("KeepMyHUD 1.0.2 startup; individual HUD settings and INI");
     let mut pinned = std::ptr::null_mut();
     if unsafe { GetModuleHandleExW(5, startup as *const () as *const u16, &mut pinned) } == 0 {
         log("Cannot pin KeepMyHUD; inactive");
@@ -462,14 +455,8 @@ unsafe extern "system" fn startup(module: Handle) -> u32 {
             };
             let version = unsafe { (api.hook_version)() };
             match sdk::classify(version) {
-                sdk::Compatibility::Unsupported => {
-                    log(&format!(
-                        "ViceHook SDK 0x{version:06x} outside reviewed legacy / 0.9.x patch family; inactive"
-                    ));
-                    return 0;
-                }
-                sdk::Compatibility::UnreviewedPatch => log(&format!(
-                    "Warning: ViceHook SDK 0x{version:06x} is an unreviewed 0.9.x patch; core exports resolved, menu capabilities probed; ABI/semantics not individually verified; compatibility provisional"
+                sdk::Compatibility::Unreviewed => log(&format!(
+                    "Warning: ViceHook SDK 0x{version:06x} is unreviewed; required exports resolved; continuing with provisional compatibility; ABI/semantics not individually verified"
                 )),
                 sdk::Compatibility::Reviewed => log(&format!(
                     "ViceHook SDK 0x{version:06x}: reviewed contract; core exports resolved; menu capabilities probed; source review is not an in-game test"

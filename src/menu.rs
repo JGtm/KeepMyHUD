@@ -728,7 +728,7 @@ fn draw(api: &Api, s: &mut State, click: bool, aspect: f32) {
     );
     text(
         api,
-        "1.0.1",
+        "1.0.2",
         x + w - 0.020 * aspect,
         y + 0.025,
         0.015,
@@ -1187,10 +1187,14 @@ mod tests {
         );
     }
     #[test]
-    fn exact_hook_versions() {
-        assert!(crate::supported_hook_version(0x302));
-        assert!(crate::supported_hook_version(0x601));
-        assert!(!crate::supported_hook_version(0x700));
+    fn sdk_versions_are_diagnostic_only() {
+        use crate::sdk::{Compatibility, classify};
+
+        assert_eq!(classify(0x302), Compatibility::Reviewed);
+        assert_eq!(classify(0x601), Compatibility::Reviewed);
+        assert_eq!(classify(0x700), Compatibility::Unreviewed);
+        assert_eq!(classify(0x1e00), Compatibility::Unreviewed);
+        assert_eq!(classify(0x2000), Compatibility::Unreviewed);
     }
 }
 

@@ -4,7 +4,7 @@ import hashlib
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "1.0.1"
+VERSION = "1.0.2"
 FILES = ["KeepMyHUD.dll", "KeepMyHUD.ini", "README.md", "CHANGELOG.md",
          "LICENSE", "THIRD-PARTY-NOTICES.md"]
 

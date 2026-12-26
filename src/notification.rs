@@ -71,7 +71,7 @@ fn compact(label: String) -> String {
         .replace("Space", "Spc")
 }
 fn lines(config: &Config, fits: impl Fn(&str) -> bool) -> Option<[String; 2]> {
-    let first = "KeepMyHUD 1.0.1 ready".to_string();
+    let first = "KeepMyHUD 1.0.2 ready".to_string();
     if !fits(&first) {
         return None;
     }
@@ -205,7 +205,7 @@ mod tests {
             ..Config::default()
         };
         let text = lines(&c, |_| true).unwrap();
-        assert_eq!(text[0], "KeepMyHUD 1.0.1 ready");
+        assert_eq!(text[0], "KeepMyHUD 1.0.2 ready");
         assert_eq!(text[1], "Ctrl+F7: Settings | Ctrl+F8: Toggle HUD");
         assert!(text.iter().all(|s| !s.contains('\n')));
         let c = Config {
