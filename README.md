@@ -141,3 +141,4 @@ The compiled DLL and configuration files will be available in `dist/`.
 
 To create the Windows x64 ZIP and SHA256SUMS.txt, run python tools/package_release.py with Python 3.11 or newer after the build. The package uses the repository sample INI. Keep personal settings outside dist/.
 
+gta6repo-claim-4e2e7efc9436f5
