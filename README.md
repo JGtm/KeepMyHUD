@@ -70,7 +70,9 @@ Held navigation keys/buttons remain suppressed until release; focus/context loss
 
 ## INI configuration
 
-KeepMyHUD.ini sits beside the DLL, unless ConfigFolder names another folder. External edits reload approximately once per second.
+KeepMyHUD.ini sits beside the DLL, unless ConfigFolder names another folder. External edits reload approximately once per second. Saving from the KeepMyHUD menu writes only the settings changed there and keeps newer external edits. Reset defaults replaces every setting.
+
+If another program locks the INI, KeepMyHUD keeps the file as it is and tries again every second. When this happens at startup, the default settings apply until the file can be read.
 
 ```ini
 [General]

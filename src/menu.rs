@@ -54,6 +54,18 @@ struct Lifecycle {
     tick_gap: u64,
     read_failed: bool,
 }
+/// Links the live settings to the INI, which other programs can also change.
+#[derive(Default)]
+struct Sync {
+    /// Last settings known to be in the INI. The local changes are the
+    /// differences between these and the live settings.
+    disk: Config,
+    /// Reset defaults replaces every setting, not only the differences.
+    reset: bool,
+    /// DLL folder, for as long as the INI could not be read at startup.
+    unread: Option<PathBuf>,
+    retry_at: u64,
+}
 struct State {
     config: Config,
     enabled: bool,
@@ -66,7 +78,8 @@ struct State {
     drain: u64,
     last_tick: u64,
     check_at: u64,
-    file_state: Option<(std::time::SystemTime, u64)>,
+    file_state: Option<config::Stamp>,
+    sync: Sync,
     gate_at: u64,
     gate_allowed: bool,
     gate_reason: &'static str,
@@ -86,10 +99,13 @@ pub fn publish(enabled: bool, mask: u8) {
     });
 }
 pub fn init(dll_folder: &Path) {
-    let (path, config, warnings) = config::open(dll_folder);
-    for w in warnings {
-        crate::log(&w)
+    let _ = STATE.set(Mutex::new(initial_state(dll_folder)));
+}
+fn log_loaded(dll_folder: &Path, loaded: &config::Loaded) {
+    for w in &loaded.warnings {
+        crate::log(w)
     }
+    let config = &loaded.config;
     crate::log(&format!(
         "Configuration loaded: startup={} mask={:05b} menu={} toggle={} debug={}",
         config.startup,
@@ -98,13 +114,31 @@ pub fn init(dll_folder: &Path) {
         config.toggle.label(),
         config.debug
     ));
-    if path.parent() != Some(dll_folder) {
+    if loaded.path.parent() != Some(dll_folder) {
         crate::log("ConfigFolder is set: using the KeepMyHUD.ini of that folder");
     }
+}
+fn initial_state(dll_folder: &Path) -> State {
+    let mut sync = Sync::default();
+    let mut lifecycle = Lifecycle::default();
+    let (path, config, file_state) = match config::open(dll_folder) {
+        Ok(loaded) => {
+            log_loaded(dll_folder, &loaded);
+            sync.disk = loaded.config.clone();
+            (loaded.path, loaded.config, loaded.stamp)
+        }
+        Err(e) => {
+            crate::log(&format!(
+                "Cannot read INI: {e}. Using defaults and retrying; existing file retained."
+            ));
+            sync.unread = Some(dll_folder.into());
+            lifecycle.read_failed = true;
+            (PathBuf::new(), Config::default(), None)
+        }
+    };
     publish(config.startup, config.mask);
     DEBUG.store(config.debug, Ordering::Relaxed);
-    let file_state = config::file_state(&path);
-    let _ = STATE.set(Mutex::new(State {
+    State {
         enabled: config.startup,
         config,
         open: false,
@@ -117,15 +151,16 @@ pub fn init(dll_folder: &Path) {
         last_tick: crate::now(),
         check_at: 0,
         file_state,
+        sync,
         gate_at: 0,
         gate_allowed: false,
         gate_reason: "waiting for gameplay gate",
-        lifecycle: Lifecycle::default(),
+        lifecycle,
         owner: Default::default(),
         caps: Capabilities::default(),
         navigation: Navigation::default(),
         ready: crate::notification::Ready::default(),
-    }));
+    }
 }
 pub fn set_capabilities(caps: Capabilities, api: &Api) {
     if let Some(state) = STATE.get()
@@ -216,20 +251,89 @@ fn close(s: &mut State, reason: CloseReason, detail: &str) {
         phase(s, Phase::Closed);
     }
 }
+/// The settings to use, given the ones just read from the INI.
+fn merged(s: &State, disk: &Config) -> Config {
+    if s.sync.reset {
+        s.config.clone()
+    } else {
+        config::merge(&s.sync.disk, &s.config, disk)
+    }
+}
+/// Reads the INI that was unreadable at startup. False: still unreadable.
+fn recover(s: &mut State) -> bool {
+    let Some(dll_folder) = s.sync.unread.clone() else {
+        return true;
+    };
+    let Ok(loaded) = config::open(&dll_folder) else {
+        return false;
+    };
+    log_loaded(&dll_folder, &loaded);
+    let new = merged(s, &loaded.config);
+    // EnabledAtStartup could not apply yet. Keep HUD OFF if the player chose it.
+    if s.enabled && !new.startup {
+        enabled(s, false);
+    }
+    apply_external(s, new);
+    s.path = loaded.path;
+    s.file_state = loaded.stamp;
+    s.sync.disk = loaded.config;
+    s.sync.unread = None;
+    s.lifecycle.read_failed = false;
+    true
+}
+fn retry_save(s: &mut State, detail: &str) {
+    s.sync.retry_at = crate::now() + 1000;
+    s.message = "INI busy. Changes are live; saving again soon.".into();
+    if !s.lifecycle.read_failed {
+        crate::log(&format!(
+            "Cannot save yet: {detail}. Existing file retained; retrying."
+        ));
+        s.lifecycle.read_failed = true;
+    }
+}
 fn persist(s: &mut State) {
-    if !s.dirty {
+    if !s.dirty || crate::now() < s.sync.retry_at {
         return;
     }
-    s.dirty = false;
+    if !recover(s) {
+        return retry_save(s, "the INI was unreadable at startup and still is");
+    }
     let start = DEBUG.load(Ordering::Relaxed).then(crate::now);
-    let result = config::save(&s.path, &s.config);
+    // Start from the file as it is now: another program may have changed it.
+    let seen = config::stamp(&s.path).unwrap_or(None);
+    let disk = match config::read(&s.path) {
+        Ok(disk) => disk,
+        Err(e) => return retry_save(s, &e.to_string()),
+    };
+    let new = match &disk {
+        Some(disk) => {
+            if disk.stamp != s.file_state {
+                for warning in &disk.warnings {
+                    crate::log(warning);
+                }
+            }
+            merged(s, &disk.config)
+        }
+        None => s.config.clone(),
+    };
+    let result = config::save(&s.path, &new, seen);
+    if let Err(e) = &result
+        && e.kind() == config::CHANGED
+    {
+        return retry_save(s, &e.to_string());
+    }
+    s.dirty = false;
+    s.lifecycle.read_failed = false;
     if let Some(start) = start {
         s.lifecycle.saved_at = crate::now();
         s.lifecycle.save_ms = s.lifecycle.saved_at.saturating_sub(start);
     }
     match result {
-        Ok(()) => {
-            s.file_state = config::file_state(&s.path);
+        Ok(stamp) => {
+            apply_external(s, new.clone());
+            s.file_state = Some(stamp);
+            s.sync.disk = new;
+            s.sync.reset = false;
             s.message = "Settings saved".into();
             crate::debug_log!(
                 "Configuration saved: startup={} mask={:05b} menu={} toggle={} debug={} save_ms={}",
@@ -445,27 +549,33 @@ fn gameplay(api: &Api) -> Result<(), &'static str> {
 }
 
 fn reload_if_changed(s: &mut State) {
-    let current = config::file_state(&s.path);
-    if current.is_none() || current == s.file_state || s.dirty {
+    if s.sync.unread.is_some() {
+        recover(s);
         return;
     }
-    let Ok(text) = std::fs::read_to_string(&s.path) else {
-        // Leave the last successful stamp intact so a temporary file lock is retried.
-        if !s.lifecycle.read_failed {
-            crate::log("Cannot read changed INI. Keeping settings and retrying.");
-            s.lifecycle.read_failed = true;
+    // Local changes waiting to be saved: persist() reads the file and merges.
+    if s.dirty || config::stamp(&s.path).is_ok_and(|now| now.is_none() || now == s.file_state) {
+        return;
+    }
+    let loaded = match config::read(&s.path) {
+        Ok(Some(loaded)) => loaded,
+        Ok(None) => return,
+        Err(_) => {
+            // Leave the last successful stamp intact so a temporary file lock is retried.
+            if !s.lifecycle.read_failed {
+                crate::log("Cannot read changed INI. Keeping settings and retrying.");
+                s.lifecycle.read_failed = true;
+            }
+            return;
         }
-        return;
     };
-    if text.trim().is_empty() || config::file_state(&s.path) != current {
-        return;
+    for warning in &loaded.warnings {
+        crate::log(warning);
     }
-    let (new, warnings) = Config::parse(&text);
-    for warning in warnings {
-        crate::log(&warning);
-    }
-    apply_external(s, new);
-    s.file_state = current;
+    s.sync.disk = loaded.config.clone();
+    s.sync.reset = false;
+    apply_external(s, loaded.config);
+    s.file_state = loaded.stamp;
     s.lifecycle.read_failed = false;
 }
 
@@ -608,6 +718,8 @@ fn activate(s: &mut State, item: usize, confirm: bool) {
         11 if confirm => s.capture = Some(Binding::Toggle),
         12 if confirm => {
             s.config = Config::default();
+            s.sync.reset = true;
+            s.dirty = true;
             s.capture = None;
             enabled(s, s.config.startup);
             s.message = "Defaults restored".into();
@@ -843,6 +955,7 @@ mod tests {
             last_tick: 0,
             check_at: 0,
             file_state: None,
+            sync: Sync::default(),
             gate_at: 0,
             gate_allowed: false,
             gate_reason: "waiting for gameplay gate",
@@ -1048,6 +1161,7 @@ mod tests {
             last_tick: 0,
             check_at: 0,
             file_state: None,
+            sync: Sync::default(),
             gate_at: 0,
             gate_allowed: false,
             gate_reason: "waiting for gameplay gate",
@@ -1083,8 +1197,11 @@ mod tests {
             persist(&mut s);
             assert!(s.open && !s.dirty);
             assert_eq!(s.lifecycle.phase, Phase::Open);
-            assert_eq!(config::load(&s.path, Config::default()).0, s.config);
-            assert_eq!(s.file_state, config::file_state(&s.path));
+            assert_eq!(
+                config::load(&s.path, Config::default()).unwrap().config,
+                s.config
+            );
+            assert_eq!(s.file_state, config::stamp(&s.path).unwrap());
             let same = s.config.clone();
             apply_external(&mut s, same);
             assert!(s.open && s.capture.is_none());
@@ -1093,7 +1210,10 @@ mod tests {
         assert!(controller(&mut s, 0xc3, false, false));
         assert!(!s.open);
         assert_eq!(s.lifecycle.last_close, Some(CloseReason::ControllerInput));
-        assert_eq!(config::load(&s.path, Config::default()).0, s.config);
+        assert_eq!(
+            config::load(&s.path, Config::default()).unwrap().config,
+            s.config
+        );
         std::fs::remove_file(&s.path).unwrap();
         std::fs::remove_dir(dir).unwrap();
         open(&mut s);
@@ -1242,6 +1362,7 @@ mod universal_tests {
             last_tick: 0,
             check_at: 0,
             file_state: None,
+            sync: Sync::default(),
             gate_at: 0,
             gate_allowed: true,
             gate_reason: "test",
@@ -1310,7 +1431,10 @@ mod universal_tests {
         std::fs::create_dir_all(&dir).unwrap();
         s.path = dir.join("KeepMyHUD.ini");
         persist(&mut s);
-        assert_eq!(config::load(&s.path, Config::default()).0, s.config);
+        assert_eq!(
+            config::load(&s.path, Config::default()).unwrap().config,
+            s.config
+        );
         assert!(s.open);
         press(&mut s, 0x28);
         assert_eq!(s.navigation.selected, 12);
@@ -1319,7 +1443,7 @@ mod universal_tests {
         assert!(s.enabled && s.open);
         persist(&mut s);
         assert_eq!(
-            config::load(&s.path, Config::default()).0,
+            config::load(&s.path, Config::default()).unwrap().config,
             Config::default()
         );
         pad_press(&mut s, 0xcc);
@@ -1514,7 +1638,7 @@ mod universal_tests {
         s.path = std::env::temp_dir().join(format!("KeepMyHUD-reload-{}.ini", std::process::id()));
         let mut config = s.config.clone();
         config.menu = Chord::parse("Shift+F6").unwrap();
-        config::save(&s.path, &config).unwrap();
+        config::save(&s.path, &config, None).unwrap();
         let lock = std::fs::OpenOptions::new()
             .read(true)
             .share_mode(0)
@@ -1528,5 +1652,134 @@ mod universal_tests {
         assert_eq!(s.config, config);
         assert!(s.file_state.is_some());
         std::fs::remove_file(s.path).unwrap();
+    }
+    /// Another program holds the file: nobody else can read or replace it.
+    fn lock(path: &Path) -> std::fs::File {
+        use std::os::windows::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(path)
+            .unwrap()
+    }
+    fn on_disk(path: &Path) -> Config {
+        Config::parse(&std::fs::read_to_string(path).unwrap()).0
+    }
+    #[test]
+    fn saving_one_setting_keeps_external_changes() {
+        let _serial = crate::TEST_STATE.lock().unwrap();
+        let dir = std::env::temp_dir().join(format!("KeepMyHUD-merge-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut s = initial_state(&dir);
+        // Native Settings writes the file. KeepMyHUD has not reloaded it yet.
+        let external = |c: &Config| std::fs::write(dir.join("KeepMyHUD.ini"), c.ini()).unwrap();
+        external(&Config {
+            menu: Chord::NONE,
+            mask: 30,
+            ..Config::default()
+        });
+        activate(&mut s, 4, false); // Health
+        persist(&mut s);
+        let expected = Config {
+            menu: Chord::NONE,
+            mask: 26,
+            ..Config::default()
+        };
+        assert!(!s.dirty);
+        assert_eq!(on_disk(&s.path), expected);
+        assert_eq!(s.config, expected);
+        reload_if_changed(&mut s);
+        assert_eq!(s.config, expected);
+        // A busy file delays the save. Both changes are there afterwards.
+        external(&Config {
+            startup: false,
+            ..expected.clone()
+        });
+        let busy = lock(&s.path);
+        activate(&mut s, 5, false); // Stamina
+        persist(&mut s);
+        reload_if_changed(&mut s);
+        assert!(s.dirty && s.config.mask == 18);
+        drop(busy);
+        s.sync.retry_at = 0;
+        persist(&mut s);
+        let expected = Config {
+            startup: false,
+            mask: 18,
+            ..expected
+        };
+        assert!(!s.dirty);
+        assert_eq!(on_disk(&s.path), expected);
+        assert_eq!(s.config, expected);
+        // Reset defaults still resets everything, external changes included.
+        external(&Config {
+            debug: true,
+            ..expected
+        });
+        activate(&mut s, 12, true);
+        persist(&mut s);
+        assert_eq!(on_disk(&s.path), Config::default());
+        assert_eq!(s.config, Config::default());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn ini_locked_at_startup_is_recovered_without_another_edit() {
+        let _serial = crate::TEST_STATE.lock().unwrap();
+        let root = std::env::temp_dir().join(format!("KeepMyHUD-locked-{}", std::process::id()));
+        let (mods, plugins) = (root.join("mods"), root.join("plugins"));
+        std::fs::create_dir_all(&mods).unwrap();
+        std::fs::create_dir_all(&plugins).unwrap();
+        let beside = mods.join("KeepMyHUD.ini");
+        let shared = plugins.join("KeepMyHUD.ini");
+        let player = Config {
+            startup: false,
+            mask: 3,
+            menu: Chord::NONE,
+            ..Config::default()
+        };
+        // Alone, then shared through ConfigFolder with either file locked.
+        for (folder, active, locked) in [
+            ("", &beside, &beside),
+            ("..\\plugins", &shared, &beside),
+            ("..\\plugins", &shared, &shared),
+        ] {
+            for edit in [false, true] {
+                std::fs::write(&shared, player.ini()).unwrap();
+                let first = Config {
+                    folder: folder.into(),
+                    ..player.clone()
+                };
+                std::fs::write(&beside, first.ini()).unwrap();
+                let before = std::fs::read(active).unwrap();
+                let busy = lock(locked);
+                let mut s = initial_state(&mods);
+                assert_eq!(s.config, Config::default());
+                assert!(s.file_state.is_none());
+                if edit {
+                    activate(&mut s, 8, false); // Cash
+                }
+                persist(&mut s);
+                reload_if_changed(&mut s);
+                assert_eq!((s.config.menu, s.dirty), (Config::default().menu, edit));
+                drop(busy);
+                assert_eq!(std::fs::read(active).unwrap(), before);
+                reload_if_changed(&mut s);
+                s.sync.retry_at = 0;
+                persist(&mut s);
+                let expected = Config {
+                    mask: if edit { 2 } else { 3 },
+                    ..player.clone()
+                };
+                assert_eq!(s.config, expected);
+                assert_eq!(on_disk(active), expected);
+                assert_eq!(
+                    s.path.canonicalize().unwrap(),
+                    active.canonicalize().unwrap()
+                );
+                assert!(!s.enabled && !s.dirty);
+                assert_eq!(s.file_state, config::stamp(active).unwrap());
+            }
+        }
+        std::fs::remove_dir_all(root).unwrap();
     }
 }
