@@ -1,6 +1,7 @@
 use crate::hotkey::Chord;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+const FILE: &str = "KeepMyHUD.ini";
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {
     pub startup: bool,
@@ -8,6 +9,8 @@ pub struct Config {
     pub menu: Chord,
     pub toggle: Chord,
     pub debug: bool,
+    /// Only followed in the INI beside the DLL. Empty: use that INI.
+    pub folder: String,
 }
 impl Default for Config {
     fn default() -> Self {
@@ -17,6 +20,7 @@ impl Default for Config {
             menu: Chord { mods: 1, key: 0x76 },
             toggle: Chord { mods: 1, key: 0x77 },
             debug: false,
+            folder: String::new(),
         }
     }
 }
@@ -53,6 +57,10 @@ impl Config {
                 }
                 ("general", "menukey") => Chord::parse(value).map(|v| c.menu = v),
                 ("general", "togglekey") => Chord::parse(value).map(|v| c.toggle = v),
+                ("general", "configfolder") => {
+                    c.folder = value.trim_matches('"').into();
+                    Ok(())
+                }
                 ("logging", "debug") => boolean().map(|v| c.debug = v),
                 ("hud", name) => {
                     if let Some(index) = ["cash", "bankbalance", "health", "stamina", "focus"]
@@ -80,7 +88,7 @@ impl Config {
                 ));
             }
         }
-        if c.menu == c.toggle {
+        if c.menu == c.toggle && c.menu != Chord::NONE {
             warnings.push("MenuKey and ToggleKey collide; restoring both default bindings".into());
             c.menu = Self::default().menu;
             c.toggle = Self::default().toggle
@@ -89,8 +97,13 @@ impl Config {
     }
     pub fn ini(&self) -> String {
         let b = |bit| self.mask & bit != 0;
+        let folder = if self.folder.is_empty() {
+            String::new()
+        } else {
+            format!("ConfigFolder={}\n", self.folder)
+        };
         format!(
-            "; KeepMyHUD {}\n; Runtime ON/OFF does not change EnabledAtStartup.\n; Chords use Ctrl/Shift/Alt plus one main key. Escape cancels capture.\n; BMT ATM editing keys are rejected; arbitrary other mods may conflict.\n; Changes in the menu apply live; external edits reload once per second.\n[General]\nEnabledAtStartup={}\nMenuKey={}\nToggleKey={}\n\n[HUD]\nHealth={}\nStamina={}\nFocus={}\nBankBalance={}\nCash={}\n\n[Logging]\nDebug={}\n",
+            "; KeepMyHUD {}\n; Runtime ON/OFF does not change EnabledAtStartup.\n; Chords use Ctrl/Shift/Alt plus one main key. Escape cancels capture.\n; BMT ATM editing keys are rejected; arbitrary other mods may conflict.\n; Changes in the menu apply live; external edits reload once per second.\n[General]\nEnabledAtStartup={}\nMenuKey={}\nToggleKey={}\n{folder}\n[HUD]\nHealth={}\nStamina={}\nFocus={}\nBankBalance={}\nCash={}\n\n[Logging]\nDebug={}\n",
             env!("CARGO_PKG_VERSION"),
             self.startup,
             self.menu.label(),
@@ -104,17 +117,34 @@ impl Config {
         )
     }
 }
-pub fn load(path: &Path) -> (Config, Vec<String>) {
+/// Finds the one INI in use, starting from the DLL folder, and loads it.
+pub fn open(dll_folder: &Path) -> (PathBuf, Config, Vec<String>) {
+    let path = dll_folder.join(FILE);
+    let (config, mut warnings) = load(&path, Config::default());
+    if config.folder.is_empty() {
+        return (path, config, warnings);
+    }
+    let path = dll_folder.join(&config.folder).join(FILE);
+    // A new file starts with the settings the player already has.
+    let initial = Config {
+        folder: String::new(),
+        ..config
+    };
+    let (config, more) = load(&path, initial);
+    warnings.extend(more);
+    (path, config, warnings)
+}
+/// A missing file is created from `initial`.
+pub fn load(path: &Path, initial: Config) -> (Config, Vec<String>) {
     match std::fs::read_to_string(path) {
         Ok(s) => Config::parse(&s),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            let c = Config::default();
-            let warnings = save(path, &c)
+            let warnings = save(path, &initial)
                 .err()
                 .map(|e| format!("Cannot create INI: {e}"))
                 .into_iter()
                 .collect();
-            (c, warnings)
+            (initial, warnings)
         }
         Err(e) => (
             Config::default(),
@@ -184,11 +214,11 @@ mod tests {
             std::env::temp_dir().join(format!("KeepMyHUD-config-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("KeepMyHUD.ini");
-        assert_eq!(load(&path).0, Config::default());
+        assert_eq!(load(&path, Config::default()).0, Config::default());
         save(&path, &c).unwrap();
-        assert_eq!(load(&path).0, c);
+        assert_eq!(load(&path, Config::default()).0, c);
         let before = std::fs::read(&path).unwrap();
-        assert_eq!(load(&path).0, c);
+        assert_eq!(load(&path, Config::default()).0, c);
         assert_eq!(std::fs::read(&path).unwrap(), before);
         std::fs::write(path.with_extension("ini.tmp"), "occupied").unwrap();
         assert!(save(&path, &Config::default()).is_err());
@@ -197,5 +227,47 @@ mod tests {
             std::fs::remove_file(f).unwrap()
         }
         std::fs::remove_dir(dir).unwrap();
+    }
+    #[test]
+    fn shortcuts_can_be_none() {
+        let (c, w) = Config::parse("[General]\nMenuKey=None\n");
+        assert!(w.is_empty());
+        assert_eq!(c.menu, Chord::NONE);
+        assert_eq!(c.toggle, Config::default().toggle);
+        let (c, w) = Config::parse("[General]\nMenuKey=None\nToggleKey=none\n");
+        assert!(w.is_empty());
+        assert_eq!((c.menu, c.toggle), (Chord::NONE, Chord::NONE));
+        assert_eq!(Config::parse(&c.ini()).0, c);
+    }
+    #[test]
+    fn config_folder_selects_one_ini() {
+        let root =
+            std::env::temp_dir().join(format!("KeepMyHUD-folder-test-{}", std::process::id()));
+        let (mods, plugins) = (root.join("mods"), root.join("plugins"));
+        std::fs::create_dir_all(&mods).unwrap();
+        // Without the setting: the INI beside the DLL.
+        let (path, c, w) = open(&mods);
+        assert_eq!((path, c), (mods.join(FILE), Config::default()));
+        assert!(w.is_empty());
+        let text =
+            "[General]\nToggleKey=Ctrl+F9\nConfigFolder=..\\plugins ; shared\n[HUD]\nCash=false\n";
+        std::fs::write(mods.join(FILE), text).unwrap();
+        // A missing folder is reported. The settings already made still apply.
+        let (_, c, w) = open(&mods);
+        assert_eq!((c.mask, w.len()), (30, 1));
+        // The new file starts with those settings, and the first file is left alone.
+        std::fs::create_dir_all(&plugins).unwrap();
+        let (path, first, w) = open(&mods);
+        assert!(w.is_empty());
+        assert_eq!((first.mask, first.toggle.label().as_str()), (30, "Ctrl+F9"));
+        assert!(first.folder.is_empty());
+        save(&path, &Config::default()).unwrap();
+        assert_eq!(open(&mods).1, Config::default());
+        assert_eq!(std::fs::read_to_string(mods.join(FILE)).unwrap(), text);
+        // The setting survives a save of the file that holds it.
+        let c = Config::parse(text).0;
+        assert_eq!(c.folder, "..\\plugins");
+        assert_eq!(Config::parse(&c.ini()).0, c);
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

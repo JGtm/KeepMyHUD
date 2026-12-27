@@ -1,0 +1,46 @@
+<!-- KeepMyHUD section for Native Settings 0.2.2 or later. Copy it inside a tab of NativeSettings.xml.
+     KeepMyHUD must use the KeepMyHUD.ini beside NativeSettings.xml. See "Native Settings" in README.md. -->
+<section label="KeepMyHUD">
+  <row label="Enable at startup" help="Keeps the elements below visible from the next game launch. The toggle shortcut switches this at any time."
+       mode="restart" file="KeepMyHUD.ini" key="EnabledAtStartup" kind="toggle" default="true">
+    <choice value="false" label="Off" />
+    <choice value="true" label="On" />
+  </row>
+  <row label="Health" help="Keeps the health bar visible. Applies within a second."
+       mode="restart" file="KeepMyHUD.ini" key="Health" kind="toggle" default="true">
+    <choice value="false" label="Off" />
+    <choice value="true" label="On" />
+  </row>
+  <row label="Stamina" help="Keeps the stamina bar visible. Applies within a second."
+       mode="restart" file="KeepMyHUD.ini" key="Stamina" kind="toggle" default="true">
+    <choice value="false" label="Off" />
+    <choice value="true" label="On" />
+  </row>
+  <row label="Focus" help="Keeps the focus bar visible. Applies within a second."
+       mode="restart" file="KeepMyHUD.ini" key="Focus" kind="toggle" default="true">
+    <choice value="false" label="Off" />
+    <choice value="true" label="On" />
+  </row>
+  <row label="Bank balance" help="Keeps the bank balance visible. Applies within a second."
+       mode="restart" file="KeepMyHUD.ini" key="BankBalance" kind="toggle" default="true">
+    <choice value="false" label="Off" />
+    <choice value="true" label="On" />
+  </row>
+  <row label="Cash" help="Keeps the cash amount visible. Applies within a second."
+       mode="restart" file="KeepMyHUD.ini" key="Cash" kind="toggle" default="true">
+    <choice value="false" label="Off" />
+    <choice value="true" label="On" />
+  </row>
+  <row label="Toggle shortcut" help="Turns KeepMyHUD on or off for this session. Applies within a second."
+       mode="restart" file="KeepMyHUD.ini" key="ToggleKey" kind="choice" default="Ctrl+F8">
+    <choice value="Ctrl+F8" label="Ctrl+F8" />
+    <choice value="Ctrl+F9" label="Ctrl+F9" />
+    <choice value="None" label="None" />
+  </row>
+  <row label="KeepMyHUD menu shortcut" help="Opens KeepMyHUD's own settings menu. None turns that menu off. Applies within a second."
+       mode="restart" file="KeepMyHUD.ini" key="MenuKey" kind="choice" default="Ctrl+F7">
+    <choice value="Ctrl+F7" label="Ctrl+F7" />
+    <choice value="Ctrl+F6" label="Ctrl+F6" />
+    <choice value="None" label="None" />
+  </row>
+</section>

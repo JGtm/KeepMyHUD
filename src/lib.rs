@@ -317,7 +317,7 @@ extern "C" fn script_main() {
     let Some(parent) = LOG_PATH.get().and_then(|p| p.parent()) else {
         return;
     };
-    menu::init(parent.join("KeepMyHUD.ini"));
+    menu::init(parent);
     let gate_ready = menu::ready(api);
     let controls = input::controls_ready(api);
     let caps = api.menu_capabilities(controls);

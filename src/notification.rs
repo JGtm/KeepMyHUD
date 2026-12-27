@@ -1,5 +1,5 @@
 //! Single-line startup notifications for both windowed and in-frame overlays.
-use crate::{Api, config::Config};
+use crate::{Api, config::Config, hotkey::Chord};
 use std::ffi::{CString, c_void};
 #[repr(C)]
 #[derive(Default)]
@@ -75,8 +75,10 @@ fn lines(config: &Config, hints: Hints, fits: impl Fn(&str) -> bool) -> Option<V
     let mut result = vec![first];
     let m = config.menu.label();
     let t = config.toggle.label();
-    let choices = match hints {
-        Hints::Both => vec![
+    let menu = matches!(hints, Hints::Both) && config.menu != Chord::NONE;
+    let toggle = !matches!(hints, Hints::None) && config.toggle != Chord::NONE;
+    let choices = match (menu, toggle) {
+        (true, true) => vec![
             format!("{m}: Settings | {t}: Toggle HUD"),
             format!("Menu {} | HUD {}", compact(m.clone()), compact(t.clone())),
             format!(
@@ -85,8 +87,9 @@ fn lines(config: &Config, hints: Hints, fits: impl Fn(&str) -> bool) -> Option<V
                 compact(t).replace('+', "")
             ),
         ],
-        Hints::Toggle => vec![format!("{t}: Toggle HUD"), format!("HUD {}", compact(t))],
-        Hints::None => vec![],
+        (true, false) => vec![format!("{m}: Settings"), format!("Menu {}", compact(m))],
+        (false, true) => vec![format!("{t}: Toggle HUD"), format!("HUD {}", compact(t))],
+        (false, false) => vec![],
     };
     if let Some(second) = choices.into_iter().find(|line| fits(line)) {
         result.push(second);
@@ -315,6 +318,19 @@ mod tests {
             lines(&c, Hints::Both, |s| s.len() <= 15).unwrap()[0],
             "KeepMyHUD ready"
         );
+        let no_menu = Config {
+            menu: Chord::NONE,
+            ..Config::default()
+        };
+        let t = lines(&no_menu, Hints::Both, |_| true).unwrap();
+        assert_eq!(t[1], "Ctrl+F8: Toggle HUD");
+        let no_toggle = Config {
+            toggle: Chord::NONE,
+            ..Config::default()
+        };
+        let t = lines(&no_toggle, Hints::Both, |_| true).unwrap();
+        assert_eq!(t[1], "Ctrl+F7: Settings");
+        assert_eq!(lines(&no_toggle, Hints::Toggle, |_| true).unwrap().len(), 1);
     }
     #[test]
     fn sdk_measurement_rejects_missing_or_invalid_width() {

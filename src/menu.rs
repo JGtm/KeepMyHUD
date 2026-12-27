@@ -7,7 +7,7 @@ use crate::{
     navigation::{self, Action, Navigation},
     window,
 };
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,8 +85,8 @@ pub fn publish(enabled: bool, mask: u8) {
         (old & 63 != desired).then(|| ((old & !63).wrapping_add(64)) | desired)
     });
 }
-pub fn init(path: PathBuf) {
-    let (config, warnings) = config::load(&path);
+pub fn init(dll_folder: &Path) {
+    let (path, config, warnings) = config::open(dll_folder);
     for w in warnings {
         crate::log(&w)
     }
@@ -98,6 +98,9 @@ pub fn init(path: PathBuf) {
         config.toggle.label(),
         config.debug
     ));
+    if path.parent() != Some(dll_folder) {
+        crate::log("ConfigFolder is set: using the KeepMyHUD.ini of that folder");
+    }
     publish(config.startup, config.mask);
     DEBUG.store(config.debug, Ordering::Relaxed);
     let file_state = config::file_state(&path);
@@ -931,6 +934,23 @@ mod tests {
         apply_external(&mut s, changed.clone());
         assert!(s.enabled && !s.config.startup);
         assert_eq!(s.config, changed);
+        // MenuKey=None turns off the menu only. The toggle shortcut still works.
+        apply_external(
+            &mut s,
+            Config {
+                menu: Chord::NONE,
+                ..changed.clone()
+            },
+        );
+        s.open = false;
+        AVAILABLE.store(true, Ordering::Release);
+        key(&mut s, Config::default().menu);
+        assert!(!s.open);
+        key(&mut s, toggle);
+        assert!(!s.enabled);
+        key(&mut s, toggle);
+        assert!(s.enabled);
+        AVAILABLE.store(false, Ordering::Release);
         let stamp = FEATURE.load(Ordering::Acquire);
         assert!(crate::schema::Component::Bank.requested(stamp));
         assert!(!crate::schema::Component::StatusParent.requested(stamp));
@@ -1063,7 +1083,7 @@ mod tests {
             persist(&mut s);
             assert!(s.open && !s.dirty);
             assert_eq!(s.lifecycle.phase, Phase::Open);
-            assert_eq!(config::load(&s.path).0, s.config);
+            assert_eq!(config::load(&s.path, Config::default()).0, s.config);
             assert_eq!(s.file_state, config::file_state(&s.path));
             let same = s.config.clone();
             apply_external(&mut s, same);
@@ -1073,7 +1093,7 @@ mod tests {
         assert!(controller(&mut s, 0xc3, false, false));
         assert!(!s.open);
         assert_eq!(s.lifecycle.last_close, Some(CloseReason::ControllerInput));
-        assert_eq!(config::load(&s.path).0, s.config);
+        assert_eq!(config::load(&s.path, Config::default()).0, s.config);
         std::fs::remove_file(&s.path).unwrap();
         std::fs::remove_dir(dir).unwrap();
         open(&mut s);
@@ -1290,7 +1310,7 @@ mod universal_tests {
         std::fs::create_dir_all(&dir).unwrap();
         s.path = dir.join("KeepMyHUD.ini");
         persist(&mut s);
-        assert_eq!(config::load(&s.path).0, s.config);
+        assert_eq!(config::load(&s.path, Config::default()).0, s.config);
         assert!(s.open);
         press(&mut s, 0x28);
         assert_eq!(s.navigation.selected, 12);
@@ -1298,7 +1318,10 @@ mod universal_tests {
         assert_eq!(s.config, Config::default());
         assert!(s.enabled && s.open);
         persist(&mut s);
-        assert_eq!(config::load(&s.path).0, Config::default());
+        assert_eq!(
+            config::load(&s.path, Config::default()).0,
+            Config::default()
+        );
         pad_press(&mut s, 0xcc);
         assert_eq!(s.navigation.selected, 13);
         pad_press(&mut s, 0xc3);

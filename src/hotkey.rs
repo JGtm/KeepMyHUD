@@ -8,7 +8,12 @@ pub const CTRL: u8 = 1;
 pub const SHIFT: u8 = 2;
 pub const ALT: u8 = 4;
 impl Chord {
+    /// No shortcut. No key press produces this chord.
+    pub const NONE: Self = Self { mods: 0, key: 0 };
     pub fn parse(text: &str) -> Result<Self, String> {
+        if text.eq_ignore_ascii_case("none") {
+            return Ok(Self::NONE);
+        }
         let mut mods = 0;
         let mut key = None;
         for part in text.split('+').map(str::trim) {
@@ -83,6 +88,9 @@ impl Chord {
         Ok(())
     }
     pub fn label(self) -> String {
+        if self == Self::NONE {
+            return "None".into();
+        }
         let mut s = String::new();
         for (bit, label) in [(CTRL, "Ctrl+"), (SHIFT, "Shift+"), (ALT, "Alt+")] {
             if self.mods & bit != 0 {
@@ -118,7 +126,7 @@ impl Keys {
         let i = usize::try_from(key).ok().filter(|i| *i < 256)?;
         let was = self.down[i];
         self.down[i] = !up;
-        if up || was || repeat || matches!(key,0x10..=0x12|0xa0..=0xa5|0x5b|0x5c) {
+        if up || was || repeat || matches!(key,0|0x10..=0x12|0xa0..=0xa5|0x5b|0x5c) {
             return None;
         }
         if self.down[0x5b] || self.down[0x5c] {
@@ -168,7 +176,13 @@ mod tests {
         assert!(Chord::parse("Alt+1").is_ok());
         assert!(Chord::parse("Q").is_ok());
         assert!(Chord::parse("Ctrl+Alt+Delete").is_err());
+        for s in ["None", "none"] {
+            assert_eq!(Chord::parse(s), Ok(Chord::NONE));
+        }
+        assert_eq!(Chord::NONE.label(), "None");
+        assert!(Chord::parse("Ctrl+None").is_err());
         k.clear();
+        assert_eq!(k.event(0, false, false), None);
         k.event(0x5b, false, false);
         assert_eq!(k.event(0x51, false, false), None);
     }

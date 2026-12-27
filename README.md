@@ -10,6 +10,7 @@ Keep GTA VI's original health, stamina, focus, bank balance and cash indicators 
 - Key binding capture, reset defaults, automatic saving and external INI live reload.
 - Runner-independent keyboard navigation and optional controller navigation.
 - Startup notification with the current shortcuts when available.
+- Optional settings rows in the game's own settings menu through Native Settings.
 - Compatibility with unchanged BetterMoneyTransfer in the tested environment.
 
 ## Requirements and compatibility
@@ -69,7 +70,7 @@ Held navigation keys/buttons remain suppressed until release; focus/context loss
 
 ## INI configuration
 
-KeepMyHUD.ini sits beside the DLL. External edits reload approximately once per second.
+KeepMyHUD.ini sits beside the DLL, unless ConfigFolder names another folder. External edits reload approximately once per second.
 
 ```ini
 [General]
@@ -88,7 +89,26 @@ Cash=true
 Debug=false
 ```
 
-Hotkeys accept Ctrl/Shift/Alt plus one letter, digit, F1-F24, Space, Home, End, PageUp, PageDown or Delete, subject to reserved-key checks. Bindings must differ. Escape, Insert, Windows shortcuts and conflicting BetterMoneyTransfer ATM editing combinations are rejected. Invalid booleans are disabled; invalid bindings retain valid defaults, with a log warning.
+Hotkeys accept Ctrl/Shift/Alt plus one letter, digit, F1-F24, Space, Home, End, PageUp, PageDown or Delete, subject to reserved-key checks. Bindings must differ. None turns a shortcut off: MenuKey=None disables the KeepMyHUD menu and leaves the toggle shortcut working. Escape, Insert, Windows shortcuts and conflicting BetterMoneyTransfer ATM editing combinations are rejected. Invalid booleans are disabled; invalid bindings retain valid defaults, with a log warning.
+
+ConfigFolder is optional and read at startup. Add it under `[General]` in the INI beside the DLL, with the game closed. A relative folder starts from the DLL folder. KeepMyHUD then reads and saves only the KeepMyHUD.ini of that folder, and creates it from your current settings if it is missing. The folder itself must exist. In the INI beside the DLL, only ConfigFolder still counts.
+
+## Native Settings (optional)
+
+[Native Settings](https://gitlab.com/rdtg/native-settings) 0.2.2 or later can show the KeepMyHUD options in the game's own settings menu. KeepMyHUD does not need it. Both menus can be used, because they change the same INI.
+
+1. Exit the game.
+2. Copy the section from [NativeSettings-KeepMyHUD.xml](NativeSettings-KeepMyHUD.xml) inside a tab of your NativeSettings.xml.
+3. Native Settings uses the KeepMyHUD.ini beside NativeSettings.xml. If KeepMyHUD.dll is in another folder, name that folder in the INI beside the DLL. For example, with the DLL in `mods` and Native Settings in `plugins`:
+
+   ```ini
+   [General]
+   ConfigFolder=..\plugins
+   ```
+
+4. Start the game. To keep only the Native Settings rows, set the KeepMyHUD menu shortcut to None.
+
+Changes apply within a second, except Enable at startup, which applies at the next launch.
 
 ## Uninstallation
 

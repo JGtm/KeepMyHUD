@@ -7,7 +7,7 @@ import tomllib
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
 FILES = ["KeepMyHUD.dll", "KeepMyHUD.ini", "README.md", "CHANGELOG.md",
-         "LICENSE", "THIRD-PARTY-NOTICES.md"]
+         "LICENSE", "THIRD-PARTY-NOTICES.md", "NativeSettings-KeepMyHUD.xml"]
 
 
 def sha(data):
@@ -25,7 +25,7 @@ def main():
             (dist / name).write_bytes(data)
         payload[name] = data
     for name in FILES:
-        if name != "LICENSE":
+        if name not in ("LICENSE", "NativeSettings-KeepMyHUD.xml"):
             assert VERSION.encode() in payload[name], name
     assert b"Debug=false" in payload["KeepMyHUD.ini"]
     # No workstation path in either text or PE strings (UTF-8 and UTF-16LE).
